@@ -1364,7 +1364,8 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                       return extractValidationPreview(res, [
                         `PO: ${String(primaryOrder.orderId)}`,
                         `参照 URI: ${String(params.escrowWalletRef)}`,
-                        "ポリシー: deferred-usdc-escrow-intent + fail-closed-manual-consent（非預託・当社は資金を預からず支払保証なし）",
+                        "ポリシー: deferred-usdc-escrow-intent + fail-closed-manual-consent（非預託・意図記録のみ・資金移動なし・自動送金なし・支払保証なし）",
+                        "取消の意味: 取消は支払意図記録の取消のみであり、当社による返金・資金移動・払い出しは一切行いません。",
                       ]);
                     }}
                     applyAction={async (params, boundClient) => {

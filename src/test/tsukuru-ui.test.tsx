@@ -151,6 +151,20 @@ describe("Tsukuru B2B Procurement Draft & Comparison UI + OSDK Action Confirmati
     await waitFor(() => {
       expect(screen.getByRole("alert")).toHaveTextContent(/INVALID_KAGITABA_REF/);
     });
+
+    fireEvent.change(kagitabaInput, {
+      target: { value: "kagitaba://tsukuru-escrow/buyer-intent-02" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "遅延支払意図を検証・記録 (OSDK)" }));
+    const assuranceDialog = await screen.findByRole("dialog");
+    expect(assuranceDialog).toHaveTextContent(/非預託/);
+    expect(assuranceDialog).toHaveTextContent(/資金移動なし/);
+    expect(assuranceDialog).toHaveTextContent(/自動送金なし/);
+    expect(assuranceDialog).toHaveTextContent(/取消は支払意図記録の取消のみ/);
+    fireEvent.keyDown(assuranceDialog, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
   });
 
   it("links ARIA tab/tabpanel IDs and supports ArrowRight, ArrowLeft, Home, End keyboard navigation", async () => {
