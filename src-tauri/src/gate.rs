@@ -134,29 +134,48 @@ pub fn validate_sha256_hex(raw: &str) -> Result<(), GateViolation> {
     ))
 }
 
-pub fn validate_actor_action_boundary(actor_kind: &str, action_api_name: &str) -> Result<(), GateViolation> {
-    match actor_kind {
+pub const CANONICAL_BOT_PROFILE_ID: &str = "bot-profile:cloud-itonami-isic-4610";
+
+pub fn is_bot_allowed_action(action_api_name: &str) -> bool {
+    matches!(action_api_name, "create-bot-draft" | "createBotDraft")
+}
+
+pub fn validate_bot_profile_id(bot_profile_id: Option<&str>) -> Result<(), GateViolation> {
+    match bot_profile_id.map(str::trim) {
+        Some(value) if value == CANONICAL_BOT_PROFILE_ID => Ok(()),
+        Some(value) => Err(GateViolation::new(
+            "INVALID_BOT_PROFILE_ID",
+            format!("botProfileId must match canonical '{CANONICAL_BOT_PROFILE_ID}', got '{value}'"),
+        )),
+        None => Err(GateViolation::new(
+            "INVALID_BOT_PROFILE_ID",
+            format!("botProfileId is required and must match '{CANONICAL_BOT_PROFILE_ID}'"),
+        )),
+    }
+}
+
+pub fn validate_actor_action_boundary(
+    actor_kind: Option<&str>,
+    action_api_name: &str,
+) -> Result<(), GateViolation> {
+    let Some(raw) = actor_kind.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err(GateViolation::new(
+            "MISSING_ACTOR_PRINCIPAL",
+            "Authenticated actor principal (actorKind: 'human' or 'ai-agent') is required.",
+        ));
+    };
+    match raw {
         "human" => Ok(()),
         "ai-agent" => {
-            if matches!(
-                action_api_name,
-                "publish-rfq-inquiry"
-                    | "publishRfqInquiry"
-                    | "award-supplier-quote"
-                    | "awardSupplierQuote"
-                    | "place-purchase-order"
-                    | "placePurchaseOrder"
-                    | "cancel-rfq-inquiry"
-                    | "cancelRfqInquiry"
-                    | "manage-trade-assurance"
-                    | "manageTradeAssurance"
-            ) {
+            if is_bot_allowed_action(action_api_name) {
+                Ok(())
+            } else {
                 Err(GateViolation::new(
                     "BOT_MUTATION_FORBIDDEN",
-                    format!("ISIC 4610 governor forbids ai-agent from executing human-only action '{action_api_name}'"),
+                    format!(
+                        "ISIC 4610 allowlist forbids ai-agent from executing '{action_api_name}' (allowed: create-bot-draft only)"
+                    ),
                 ))
-            } else {
-                Ok(())
             }
         }
         other => Err(GateViolation::new(
@@ -260,9 +279,44 @@ mod tests {
         assert!(validate_incoterm("XYZ").is_err());
         assert!(validate_sha256_hex("0f343b0931126a20f133d67c2b018a3b1d2c7a1f0e8b6c5d4e3f2a1b0c9d8e7f").is_ok());
         assert!(validate_sha256_hex("short").is_err());
-        assert!(validate_actor_action_boundary("ai-agent", "place-purchase-order").is_err());
-        assert!(validate_actor_action_boundary("ai-agent", "create-bot-draft").is_ok());
-        assert!(validate_actor_action_boundary("human", "place-purchase-order").is_ok());
+        assert_eq!(
+            validate_actor_action_boundary(None, "register-supplier")
+                .unwrap_err()
+                .code,
+            "MISSING_ACTOR_PRINCIPAL"
+        );
+        assert_eq!(
+            validate_actor_action_boundary(Some(""), "create-rfq-inquiry")
+                .unwrap_err()
+                .code,
+            "MISSING_ACTOR_PRINCIPAL"
+        );
+        assert_eq!(
+            validate_actor_action_boundary(Some("ai-agent"), "register-supplier")
+                .unwrap_err()
+                .code,
+            "BOT_MUTATION_FORBIDDEN"
+        );
+        assert_eq!(
+            validate_actor_action_boundary(Some("ai-agent"), "place-purchase-order")
+                .unwrap_err()
+                .code,
+            "BOT_MUTATION_FORBIDDEN"
+        );
+        assert!(validate_actor_action_boundary(Some("ai-agent"), "create-bot-draft").is_ok());
+        assert!(validate_actor_action_boundary(Some("human"), "place-purchase-order").is_ok());
+        assert!(validate_actor_action_boundary(Some("human"), "register-supplier").is_ok());
+        assert!(validate_bot_profile_id(Some(CANONICAL_BOT_PROFILE_ID)).is_ok());
+        assert_eq!(
+            validate_bot_profile_id(None).unwrap_err().code,
+            "INVALID_BOT_PROFILE_ID"
+        );
+        assert_eq!(
+            validate_bot_profile_id(Some("bot-profile:spoofed"))
+                .unwrap_err()
+                .code,
+            "INVALID_BOT_PROFILE_ID"
+        );
         assert!(validate_supplier_sanctions("blocked").is_err());
         assert!(validate_supplier_sanctions("clear").is_ok());
     }

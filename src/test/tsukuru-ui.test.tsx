@@ -2,10 +2,13 @@ import { describe, expect, it } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ItonamiOsdkRoot } from "../components/ItonamiOsdkRoot";
 import { TsukuruApp } from "../components/TsukuruApp";
-import { createTsukuruOsdkClient } from "../lib/tsukuru-osdk-client";
+import { DEFAULT_HUMAN_PRINCIPAL, createTsukuruOsdkClient } from "../lib/tsukuru-osdk-client";
 
 function renderTsukuru() {
-  const bundle = createTsukuruOsdkClient({ preferTauriBridge: false });
+  const bundle = createTsukuruOsdkClient({
+    preferTauriBridge: false,
+    principal: DEFAULT_HUMAN_PRINCIPAL,
+  });
   render(
     <ItonamiOsdkRoot client={bundle.client} defaultTheme="light">
       <TsukuruApp bundle={bundle} />

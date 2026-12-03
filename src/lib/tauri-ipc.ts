@@ -3,6 +3,9 @@ export interface TauriOsdkProxyRequest {
   path: string;
   body?: unknown;
   expectedRoute?: string;
+  actorKind?: string;
+  actorId?: string;
+  botProfileId?: string;
 }
 
 export interface TauriOsdkProxyResponse {

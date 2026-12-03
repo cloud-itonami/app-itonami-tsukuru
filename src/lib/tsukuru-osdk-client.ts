@@ -1,9 +1,21 @@
 import { createClient, type Client } from "@osdk/client";
-import { LocalFoundryV2Engine } from "./local-foundry-v2";
+import { type AuthenticatedActorPrincipal, LocalFoundryV2Engine } from "./local-foundry-v2";
+import { CANONICAL_BOT_PROFILE_ID } from "./semantic-ui-bridge";
 import { isTauriHostAvailable, tauriOsdkProxy } from "./tauri-ipc";
 
 export const DEFAULT_TSUKURU_OSDK_URL = "http://127.0.0.1:8788";
 export const DEFAULT_TSUKURU_ONTOLOGY_RID = "ri.ontology.yataverse.ontology.tsukuru";
+
+export const DEFAULT_HUMAN_PRINCIPAL: AuthenticatedActorPrincipal = {
+  actorKind: "human",
+  actorId: "did:web:awai.network",
+};
+
+export const CANONICAL_BOT_PRINCIPAL: AuthenticatedActorPrincipal = {
+  actorKind: "ai-agent",
+  actorId: CANONICAL_BOT_PROFILE_ID,
+  botProfileId: CANONICAL_BOT_PROFILE_ID,
+};
 
 export type TsukuruRoute = "yataverse-loopback" | "local-inprocess";
 
@@ -54,6 +66,7 @@ export function createTsukuruOsdkClient(options?: {
   engine?: LocalFoundryV2Engine;
   preferTauriBridge?: boolean;
   liveTradeWireEnabled?: boolean;
+  principal?: AuthenticatedActorPrincipal;
   onRouteChange?: (state: TsukuruRouteState) => void;
 }): TsukuruClientBundle {
   const engine = options?.engine ?? new LocalFoundryV2Engine();
@@ -94,6 +107,21 @@ export function createTsukuruOsdkClient(options?: {
     const isMutating = isMutatingActionRequest(method, url.pathname, parsedBody);
     const actionName = extractActionNameFromPath(url.pathname);
     const liveWireEnabled = options?.liveTradeWireEnabled ?? false;
+    const principal = options?.principal;
+    const reqHeaders = new Headers(input instanceof Request ? input.headers : undefined);
+    if (init?.headers) {
+      new Headers(init.headers).forEach((value, key) => {
+        reqHeaders.set(key, value);
+      });
+    }
+    if (principal) {
+      reqHeaders.set("X-Tsukuru-Actor-Kind", principal.actorKind);
+      reqHeaders.set("X-Tsukuru-Actor-Id", principal.actorId);
+      if (principal.botProfileId !== undefined) {
+        reqHeaders.set("X-Tsukuru-Bot-Profile-Id", principal.botProfileId);
+      }
+    }
+    const localInit: RequestInit = { ...init, headers: reqHeaders };
 
     if (
       isMutating &&
@@ -114,7 +142,7 @@ export function createTsukuruOsdkClient(options?: {
           "ROUTE_UNAVAILABLE_FAIL_CLOSED: yataverse-loopback 接続が利用できないため別経路への書き込みを中止しました。",
         );
       }
-      return localFetch(input, init);
+      return localFetch(input, localInit);
     }
 
     try {
@@ -123,6 +151,9 @@ export function createTsukuruOsdkClient(options?: {
         path: `${url.pathname}${url.search}`,
         body: parsedBody,
         expectedRoute: boundRoute ?? undefined,
+        actorKind: principal?.actorKind,
+        actorId: principal?.actorId,
+        botProfileId: principal?.botProfileId,
       });
       const actualRoute: TsukuruRoute =
         proxied.route === "yataverse-loopback" ? "yataverse-loopback" : "local-inprocess";
@@ -154,7 +185,7 @@ export function createTsukuruOsdkClient(options?: {
         route: "local-inprocess",
         fallbackReason: error instanceof Error ? error.message : String(error),
       });
-      return localFetch(input, init);
+      return localFetch(input, localInit);
     }
   };
 
@@ -184,4 +215,13 @@ export function createTsukuruOsdkClient(options?: {
       }
     },
   };
+}
+
+export function createTsukuruBotClient(
+  options?: Omit<NonNullable<Parameters<typeof createTsukuruOsdkClient>[0]>, "principal">,
+): TsukuruClientBundle {
+  return createTsukuruOsdkClient({
+    ...options,
+    principal: CANONICAL_BOT_PRINCIPAL,
+  });
 }

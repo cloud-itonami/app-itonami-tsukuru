@@ -10,7 +10,7 @@
   - **15 Link Types** / **19 Typed Actions**（`ontology/sdk/dist/` へ `@itonami/tsukuru-sdk/1` 生成）
 - **ISIC 4610 統制と `.cljc` ドメイン連続性**:
   - `src/tsukuru/rfq.cljc` (`AWAI-3244`)・`src/tsukuru/profile.cljc` (`AWAI-3246`)・`profiles/business-bot-profile.json`（`bot-profile:cloud-itonami-isic-4610` / `commission-broker-governor`）を正本として維持。
-  - AI Agent (`ai-agent`) は探索・下書き・見積比較（`find-suppliers`, `draft-rfq`, `compare-quotes`, `summarize-quote`）のみ許可。`publish` / `award` / `place-order` / `manage-trade-assurance` は買い手人間の確認＋束縛 SHA-256 承認（`approvalDigestSha256`）が必須。
+  - AI Agent (`ai-agent`) の実行 Action は許可リスト（`create-bot-draft` のみ、かつ `find-suppliers`, `draft-rfq`, `compare-quotes`, `summarize-quote` による `draft-only` 下書き生成に限定）で制御し、入口での認証済み主体・正本 `botProfileId`（`bot-profile:cloud-itonami-isic-4610`）の束縛を必須化しています（主体未指定・`register-supplier` 等の許可外 Action・不一致 profile ID はすべて拒否、`blueprint-only` 維持）。`publish` / `award` / `place-order` / `manage-trade-assurance` は買い手人間の確認＋束縛 SHA-256 承認（`approvalDigestSha256`）が必須。
   - 自動決済は未接続（`LIVE_PAYMENT_WIRE_CLOSED` / `LIVE_TRADE_WIRE_CLOSED` fail-closed）、鍵参照は `kagitaba://<vault>/<key>` のみ許可。
 - **Tauri v3 (`src-tauri/`) & 配布・公開経路**:
   - `app-descriptor.json` (`kotoba.app.client-runtime.v1`, `restricted-wasm-v1`)

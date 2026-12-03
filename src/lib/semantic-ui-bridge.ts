@@ -82,6 +82,14 @@ export const ARTIFACT_KINDS = new Set([
   "openusd-usda",
 ]);
 
+export const CANONICAL_BOT_PROFILE_ID = "bot-profile:cloud-itonami-isic-4610" as const;
+export const CANONICAL_BOT_GOVERNOR = "commission-broker-governor" as const;
+
+export const BOT_ALLOWED_ACTIONS = new Set([
+  "create-bot-draft",
+  "createBotDraft",
+]);
+
 export const BOT_ALLOWED_TASKS = new Set([
   "find-suppliers",
   "draft-rfq",
@@ -208,10 +216,58 @@ export function validateTieredPricing(
 
 export function validateActorKind(actorKind: unknown): ValidationResult {
   const value = String(actorKind ?? "").trim();
+  if (!value) {
+    return {
+      valid: false,
+      reason:
+        "MISSING_ACTOR_PRINCIPAL: 認証済み主体 (actorKind: human | ai-agent) が未指定のため操作を拒否しました。",
+    };
+  }
   if (value !== "human" && value !== "ai-agent") {
     return { valid: false, reason: `INVALID_ACTOR_KIND: human または ai-agent が必須です (${value})` };
   }
   return { valid: true };
+}
+
+export function validateCanonicalBotProfileId(raw: unknown): ValidationResult {
+  const value = String(raw ?? "").trim();
+  if (value !== CANONICAL_BOT_PROFILE_ID) {
+    return {
+      valid: false,
+      reason: `INVALID_BOT_PROFILE_ID: 正本 Bot Profile ID ('${CANONICAL_BOT_PROFILE_ID}') と一致しないため拒否しました (${value})。`,
+    };
+  }
+  return { valid: true };
+}
+
+export function validateActorActionBoundary(
+  actorKindRaw: unknown,
+  canonicalAction: string,
+): ValidationResult {
+  const actorKind = String(actorKindRaw ?? "").trim();
+  if (!actorKind) {
+    return {
+      valid: false,
+      reason:
+        "MISSING_ACTOR_PRINCIPAL: 認証済み主体 (actorKind: human | ai-agent) が未指定のため操作を拒否しました。",
+    };
+  }
+  if (actorKind === "human") {
+    return { valid: true };
+  }
+  if (actorKind === "ai-agent") {
+    if (BOT_ALLOWED_ACTIONS.has(canonicalAction)) {
+      return { valid: true };
+    }
+    return {
+      valid: false,
+      reason: `BOT_MUTATION_FORBIDDEN: ISIC 4610 許可リストにより ai-agent は '${canonicalAction}' を実行できません (許可 Action: create-bot-draft のみ)。`,
+    };
+  }
+  return {
+    valid: false,
+    reason: `INVALID_ACTOR_KIND: human または ai-agent が必須です (${actorKind})`,
+  };
 }
 
 export function validateKagitabaRef(raw: unknown): ValidationResult {

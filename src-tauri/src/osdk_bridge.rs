@@ -15,6 +15,12 @@ pub struct OsdkProxyRequest {
     pub body: Option<Value>,
     #[serde(default)]
     pub expected_route: Option<String>,
+    #[serde(default)]
+    pub actor_kind: Option<String>,
+    #[serde(default)]
+    pub actor_id: Option<String>,
+    #[serde(default)]
+    pub bot_profile_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -74,6 +80,40 @@ impl OsdkBridge {
                 "LIVE_PAYMENT_WIRE_CLOSED",
                 format!("LIVE_PAYMENT_WIRE_CLOSED: parameter '{key}' must be a string"),
             )),
+        }
+    }
+
+    fn validate_header_value<'a>(
+        raw: Option<&'a str>,
+        field: &str,
+    ) -> Result<Option<&'a str>, gate::GateViolation> {
+        let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        if val.chars().any(|c| c.is_control()) {
+            return Err(gate::GateViolation::new(
+                "INVALID_ACTOR_PRINCIPAL",
+                format!("Principal field '{field}' must not contain control characters"),
+            ));
+        }
+        Ok(Some(val))
+    }
+
+    fn optional_param_str_or_invalid<'a>(
+        params: Option<&'a Value>,
+        key: &str,
+    ) -> Option<&'a str> {
+        match params.and_then(|p| p.get(key)) {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed)
+                }
+            }
+            Some(_) => Some("__invalid__"),
         }
     }
 
@@ -201,54 +241,100 @@ impl OsdkBridge {
             };
         }
 
+        let req_actor = match Self::validate_header_value(req.actor_kind.as_deref(), "actorKind") {
+            Ok(v) => v,
+            Err(violation) => return Self::gate_violation_response(violation),
+        };
+        let req_actor_id = match Self::validate_header_value(req.actor_id.as_deref(), "actorId") {
+            Ok(v) => v,
+            Err(violation) => return Self::gate_violation_response(violation),
+        };
+        let req_profile =
+            match Self::validate_header_value(req.bot_profile_id.as_deref(), "botProfileId") {
+                Ok(v) => v,
+                Err(violation) => return Self::gate_violation_response(violation),
+            };
+        let _ = req_actor_id;
+
         let is_mutating = Self::is_mutating_action_request(
             &validated_method,
             &validated_path,
             req.body.as_ref(),
         );
 
-        if is_mutating {
+        if validated_method == "POST" {
             if let Some(action_name) = gate::extract_action_api_name(&validated_path) {
                 let params = req.body.as_ref().and_then(|b| b.get("parameters"));
-                let actor_kind = match params.and_then(|p| p.get("actorKind")) {
-                    None | Some(Value::Null) => "human",
-                    Some(Value::String(s)) => s.as_str(),
-                    Some(_) => "__invalid__",
-                };
+                let param_actor = Self::optional_param_str_or_invalid(params, "actorKind");
+                if let (Some(a), Some(b)) = (req_actor, param_actor) {
+                    if a != b {
+                        return Self::gate_violation_response(gate::GateViolation::new(
+                            "ACTOR_PRINCIPAL_MISMATCH",
+                            format!("Authenticated actorKind '{a}' mismatches parameter actorKind '{b}'"),
+                        ));
+                    }
+                }
+                let effective_actor = req_actor.or(param_actor);
                 if let Err(violation) =
-                    gate::validate_actor_action_boundary(actor_kind, action_name)
+                    gate::validate_actor_action_boundary(effective_actor, action_name)
                 {
                     return Self::gate_violation_response(violation);
                 }
-                if matches!(
-                    action_name,
-                    "manage-trade-assurance" | "manageTradeAssurance"
-                ) {
-                    let settlement_rail = match Self::optional_string_param(params, "settlementRail") {
-                        Ok(v) => v,
-                        Err(violation) => return Self::gate_violation_response(violation),
-                    };
-                    let wire_policy = match Self::optional_string_param(params, "wirePolicy") {
-                        Ok(v) => v,
-                        Err(violation) => return Self::gate_violation_response(violation),
-                    };
+
+                if effective_actor == Some("ai-agent")
+                    || matches!(action_name, "create-bot-draft" | "createBotDraft")
+                {
+                    let param_profile =
+                        Self::optional_param_str_or_invalid(params, "botProfileId");
+                    if let (Some(p1), Some(p2)) = (req_profile, param_profile) {
+                        if p1 != p2 {
+                            return Self::gate_violation_response(gate::GateViolation::new(
+                                "INVALID_BOT_PROFILE_ID",
+                                format!(
+                                    "Authenticated botProfileId '{p1}' mismatches parameter botProfileId '{p2}'"
+                                ),
+                            ));
+                        }
+                    }
                     if let Err(violation) =
-                        gate::validate_trade_assurance_wire(settlement_rail, wire_policy)
+                        gate::validate_bot_profile_id(req_profile.or(param_profile))
                     {
                         return Self::gate_violation_response(violation);
                     }
-                    let escrow_wallet_ref = params
-                        .and_then(|p| p.get("escrowWalletRef"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    if let Err(violation) = gate::validate_kagitaba_ref(escrow_wallet_ref) {
+                }
+
+                if is_mutating {
+                    if matches!(
+                        action_name,
+                        "manage-trade-assurance" | "manageTradeAssurance"
+                    ) {
+                        let settlement_rail =
+                            match Self::optional_string_param(params, "settlementRail") {
+                                Ok(v) => v,
+                                Err(violation) => return Self::gate_violation_response(violation),
+                            };
+                        let wire_policy = match Self::optional_string_param(params, "wirePolicy") {
+                            Ok(v) => v,
+                            Err(violation) => return Self::gate_violation_response(violation),
+                        };
+                        if let Err(violation) =
+                            gate::validate_trade_assurance_wire(settlement_rail, wire_policy)
+                        {
+                            return Self::gate_violation_response(violation);
+                        }
+                        let escrow_wallet_ref = params
+                            .and_then(|p| p.get("escrowWalletRef"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        if let Err(violation) = gate::validate_kagitaba_ref(escrow_wallet_ref) {
+                            return Self::gate_violation_response(violation);
+                        }
+                    }
+                    if let Err(violation) =
+                        gate::validate_live_trade_wire(action_name, self.live_trade_wire_enabled)
+                    {
                         return Self::gate_violation_response(violation);
                     }
-                }
-                if let Err(violation) =
-                    gate::validate_live_trade_wire(action_name, self.live_trade_wire_enabled)
-                {
-                    return Self::gate_violation_response(violation);
                 }
             }
         }
@@ -256,7 +342,7 @@ impl OsdkBridge {
         let must_fail_closed =
             req.expected_route.as_deref() == Some("yataverse-loopback") || is_mutating;
 
-        match self.try_loopback_http(&validated_method, &validated_path, req.body.as_ref()) {
+        match self.try_loopback_http(req, &validated_method, &validated_path, req.body.as_ref()) {
             Ok((status, _)) if (300..=399).contains(&status) => {
                 let reason = format!(
                     "loopback returned HTTP {status} redirect; redirects are forbidden and never followed"
@@ -331,6 +417,7 @@ impl OsdkBridge {
 
     fn try_loopback_http(
         &self,
+        req: &OsdkProxyRequest,
         method: &str,
         path: &str,
         body: Option<&Value>,
@@ -362,6 +449,20 @@ impl OsdkBridge {
         }
         if let Some(token) = self.read_keychain_token() {
             header.push_str(&format!("Authorization: Bearer {token}\r\n"));
+        }
+        if let Some(kind) = req.actor_kind.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            header.push_str(&format!("X-Tsukuru-Actor-Kind: {kind}\r\n"));
+        }
+        if let Some(id) = req.actor_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            header.push_str(&format!("X-Tsukuru-Actor-Id: {id}\r\n"));
+        }
+        if let Some(profile) = req
+            .bot_profile_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            header.push_str(&format!("X-Tsukuru-Bot-Profile-Id: {profile}\r\n"));
         }
         header.push_str("\r\n");
 
@@ -406,6 +507,91 @@ mod tests {
         let bridge_down = OsdkBridge::new("http://127.0.0.1:9").unwrap();
         let store = TsukuruStore::in_memory();
 
+        let missing_principal_blocked = bridge_down.forward_or_fallback(
+            &OsdkProxyRequest {
+                method: "POST".to_string(),
+                path: "/api/v2/ontologies/ri.test/actions/register-supplier/apply".to_string(),
+                body: Some(json!({
+                    "options": { "mode": "VALIDATE_AND_EXECUTE" },
+                    "parameters": { "supplierId": "did:web:test.jp", "legalName": "Test", "countryCode": "JP" }
+                })),
+                expected_route: None,
+                actor_kind: None,
+                actor_id: None,
+                bot_profile_id: None,
+            },
+            &store,
+        );
+        assert_eq!(missing_principal_blocked.status, 403);
+        assert_eq!(
+            missing_principal_blocked.body["errorCode"],
+            "MISSING_ACTOR_PRINCIPAL"
+        );
+
+        let bot_register_blocked = bridge_down.forward_or_fallback(
+            &OsdkProxyRequest {
+                method: "POST".to_string(),
+                path: "/api/v2/ontologies/ri.test/actions/register-supplier/apply".to_string(),
+                body: Some(json!({
+                    "options": { "mode": "VALIDATE_AND_EXECUTE" },
+                    "parameters": { "supplierId": "did:web:test.jp", "legalName": "Test", "countryCode": "JP" }
+                })),
+                expected_route: None,
+                actor_kind: Some("ai-agent".to_string()),
+                actor_id: Some(gate::CANONICAL_BOT_PROFILE_ID.to_string()),
+                bot_profile_id: Some(gate::CANONICAL_BOT_PROFILE_ID.to_string()),
+            },
+            &store,
+        );
+        assert_eq!(bot_register_blocked.status, 403);
+        assert_eq!(
+            bot_register_blocked.body["errorCode"],
+            "BOT_MUTATION_FORBIDDEN"
+        );
+
+        let bot_bad_profile = bridge_down.forward_or_fallback(
+            &OsdkProxyRequest {
+                method: "POST".to_string(),
+                path: "/api/v2/ontologies/ri.test/actions/create-bot-draft/apply".to_string(),
+                body: Some(json!({
+                    "options": { "mode": "VALIDATE_AND_EXECUTE" },
+                    "parameters": { "rfqId": "rfq-20261203-mk1", "taskKind": "compare-quotes" }
+                })),
+                expected_route: None,
+                actor_kind: Some("ai-agent".to_string()),
+                actor_id: Some(gate::CANONICAL_BOT_PROFILE_ID.to_string()),
+                bot_profile_id: Some("bot-profile:spoofed".to_string()),
+            },
+            &store,
+        );
+        assert_eq!(bot_bad_profile.status, 403);
+        assert_eq!(bot_bad_profile.body["errorCode"], "INVALID_BOT_PROFILE_ID");
+
+        let bot_draft_allowed_gate = bridge_down.forward_or_fallback(
+            &OsdkProxyRequest {
+                method: "POST".to_string(),
+                path: "/api/v2/ontologies/ri.test/actions/create-bot-draft/apply".to_string(),
+                body: Some(json!({
+                    "options": { "mode": "VALIDATE_AND_EXECUTE" },
+                    "parameters": {
+                        "rfqId": "rfq-20261203-mk1",
+                        "taskKind": "compare-quotes",
+                        "botProfileId": gate::CANONICAL_BOT_PROFILE_ID
+                    }
+                })),
+                expected_route: None,
+                actor_kind: Some("ai-agent".to_string()),
+                actor_id: Some(gate::CANONICAL_BOT_PROFILE_ID.to_string()),
+                bot_profile_id: Some(gate::CANONICAL_BOT_PROFILE_ID.to_string()),
+            },
+            &store,
+        );
+        assert_eq!(bot_draft_allowed_gate.status, 503);
+        assert_eq!(
+            bot_draft_allowed_gate.body["errorCode"],
+            "ROUTE_UNAVAILABLE_FAIL_CLOSED"
+        );
+
         let live_trade_blocked = bridge_down.forward_or_fallback(
             &OsdkProxyRequest {
                 method: "POST".to_string(),
@@ -415,6 +601,9 @@ mod tests {
                     "parameters": { "rfqId": "rfq-20261203-mk1" }
                 })),
                 expected_route: None,
+                actor_kind: Some("human".to_string()),
+                actor_id: Some("did:web:awai.network".to_string()),
+                bot_profile_id: None,
             },
             &store,
         );
@@ -436,6 +625,9 @@ mod tests {
                     }
                 })),
                 expected_route: None,
+                actor_kind: Some("human".to_string()),
+                actor_id: Some("did:web:awai.network".to_string()),
+                bot_profile_id: None,
             },
             &store,
         );
@@ -455,6 +647,9 @@ mod tests {
                     "parameters": { "orderId": "po:edge-2609-batch01", "verdict": "pass" }
                 })),
                 expected_route: None,
+                actor_kind: Some("human".to_string()),
+                actor_id: Some("did:web:awai.network".to_string()),
+                bot_profile_id: None,
             },
             &store,
         );
@@ -479,6 +674,9 @@ mod tests {
                 path: "/api/v2/ontologies/ri.test/objects/TsukuruRfqInquiry".to_string(),
                 body: None,
                 expected_route: None,
+                actor_kind: None,
+                actor_id: None,
+                bot_profile_id: None,
             },
             &store,
         );

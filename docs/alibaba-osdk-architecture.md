@@ -34,3 +34,13 @@ Legal / Decision の明示承認まで、自動送金および預託 wire はア
    - **実行側前提条件**: 検品（QC pass）と B/L 照合の完了、および紛争なし（`disputeState === "none"`）を実行側で確認し、`kagitaba://<vault>/<key>` は権限付き署名境界の参照に留め、鍵非保有の Base receipt 照合を行います。
    - **署名・送信・照合の分離と冪等性**: 署名・送信・照合を分離し、再試行時は同一意図の冪等キーと既存 tx 照合により二重払いを防止します。
    - **Base Sepolia 受入基準**: 未同意・期限切れ・取消・紛争・金額不一致・宛先不一致・チェーン不一致・重複実行のすべてが拒否されることを確認します。
+
+## 4. プロトコル適合ステータス（未計上・共通仕様ゲート待ち）
+
+本 PR（`cloud-itonami/app-itonami-tsukuru#14`）はローカル Semantic UI および Palantir OSDK Action 実装に留まるため、以下の 4 規格については適合件数を **未計上（0 件）** として扱います。各規格の実装・証跡連携は `itonami-specs-conformance-ontology` の共通仕様ゲート通過後に別スライスで実施します。
+
+- **MCP Apps (`SEP-1865`)**: host 交渉・`ui://` UI resource 実装・実測証跡は未実施。
+- **Agent Plugins v1.0.0 (`AGP-01..03`)**: `itonami-specs-conformance-ontology` 共通仕様ゲート **T4** 待ち（本 PR では未検証）。
+- **AG-UI**: 標準プロトコルイベント統合は共通仕様ゲート **T9** 待ち（本 PR では未検証）。
+- **A2UI**: 宣言カタログ・実行コード禁止 (`allowsExecutableCode=false`) 統合は共通仕様ゲート **T9** 待ち（本 PR では未検証）。
+- **ISIC 4610 Bot Profile**: `profiles/business-bot-profile.json` は `blueprint-only` 状態を維持し、オーナー承認・推論レール健全性確認まで `POST /v1/grok-bots` によるプロビジョニングは実行しません（`AWAI-3246` / `AWAI-3248`）。

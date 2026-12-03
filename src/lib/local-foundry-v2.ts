@@ -2,11 +2,12 @@ import ontologyBundle from "../../ontology/ontology.json";
 import { createInitialTsukuruSeed, type TsukuruSeedData } from "../../ontology/seed";
 import {
   BOT_ALLOWED_TASKS,
-  HUMAN_ONLY_ACTIONS,
+  CANONICAL_BOT_PROFILE_ID,
   computeBoundApprovalDigest,
   computeSyntheticReceiptDigest,
-  validateActorKind,
+  validateActorActionBoundary,
   validateArtifact,
+  validateCanonicalBotProfileId,
   validateCountry,
   validateCurrency,
   validateFulfillmentMode,
@@ -26,6 +27,26 @@ type WhereClause =
   | { type: "eq"; field: string; value: unknown }
   | { type: "gt" | "gte" | "lt" | "lte"; field: string; value: number | string }
   | { type: "contains" | "containsAllTermsInOrder" | "startsWith"; field: string; value: string };
+
+export interface ActorPrincipalInput {
+  actorKind?: string;
+  actorId?: string;
+  botProfileId?: string;
+}
+
+export interface AuthenticatedActorPrincipal {
+  actorKind: "human" | "ai-agent";
+  actorId: string;
+  botProfileId?: string;
+}
+
+const PRINCIPAL_FORBIDDEN_CODES = new Set([
+  "MISSING_ACTOR_PRINCIPAL",
+  "INVALID_ACTOR_KIND",
+  "ACTOR_PRINCIPAL_MISMATCH",
+  "BOT_MUTATION_FORBIDDEN",
+  "INVALID_BOT_PROFILE_ID",
+]);
 
 const PK_FIELDS: Record<TsukuruObjectTypeName, string> = {
   TsukuruSupplier: "supplierId",
@@ -305,19 +326,66 @@ export class LocalFoundryV2Engine {
     return { valid: true };
   }
 
+  private resolvePrincipalForAudit(
+    params: Record<string, unknown>,
+    principal?: ActorPrincipalInput,
+  ): AuthenticatedActorPrincipal {
+    const actorKindRaw =
+      (principal?.actorKind ? String(principal.actorKind).trim() : "") ||
+      (params.actorKind !== undefined && params.actorKind !== null
+        ? String(params.actorKind).trim()
+        : "");
+    const actorKind: "human" | "ai-agent" = actorKindRaw === "ai-agent" ? "ai-agent" : "human";
+    const actorId =
+      (principal?.actorId ? String(principal.actorId).trim() : "") ||
+      String(params.actorId ?? "").trim() ||
+      (actorKind === "ai-agent" ? CANONICAL_BOT_PROFILE_ID : "did:web:awai.network");
+    return {
+      actorKind,
+      actorId,
+      botProfileId:
+        actorKind === "ai-agent"
+          ? CANONICAL_BOT_PROFILE_ID
+          : principal?.botProfileId,
+    };
+  }
+
   private validateAction(
     canonicalAction: string,
     params: Record<string, unknown>,
+    principal?: ActorPrincipalInput,
   ): { valid: boolean; reason?: string } {
-    const actorKind = String(params.actorKind ?? "human").trim();
-    const actorCheck = validateActorKind(actorKind);
-    if (!actorCheck.valid) return actorCheck;
-
-    if (actorKind === "ai-agent" && HUMAN_ONLY_ACTIONS.has(canonicalAction)) {
+    const principalActorKind = principal?.actorKind ? String(principal.actorKind).trim() : "";
+    const paramActorKind =
+      params.actorKind !== undefined && params.actorKind !== null
+        ? String(params.actorKind).trim()
+        : "";
+    if (principalActorKind && paramActorKind && principalActorKind !== paramActorKind) {
       return {
         valid: false,
-        reason: `BOT_MUTATION_FORBIDDEN: ISIC 4610 境界により ai-agent は '${canonicalAction}' を実行できません。人間による確認・確定操作が必要です。`,
+        reason: `ACTOR_PRINCIPAL_MISMATCH: 認証済み主体 (${principalActorKind}) とパラメータ actorKind (${paramActorKind}) が一致しません。`,
       };
+    }
+
+    const effectiveActorKind = principalActorKind || paramActorKind;
+    const actorBoundary = validateActorActionBoundary(effectiveActorKind, canonicalAction);
+    if (!actorBoundary.valid) return actorBoundary;
+
+    if (effectiveActorKind === "ai-agent") {
+      const principalProfile =
+        principal?.botProfileId !== undefined ? String(principal.botProfileId).trim() : "";
+      const paramProfile =
+        params.botProfileId !== undefined && params.botProfileId !== null
+          ? String(params.botProfileId).trim()
+          : "";
+      if (principalProfile && paramProfile && principalProfile !== paramProfile) {
+        return {
+          valid: false,
+          reason: `INVALID_BOT_PROFILE_ID: 認証済み Bot Profile ID (${principalProfile}) とパラメータ botProfileId (${paramProfile}) が一致しません。`,
+        };
+      }
+      const profileCheck = validateCanonicalBotProfileId(principalProfile || paramProfile);
+      if (!profileCheck.valid) return profileCheck;
     }
 
     const nowMs = this.nowMsProvider();
@@ -634,6 +702,12 @@ export class LocalFoundryV2Engine {
         if (!this.findByPk("TsukuruRfqInquiry", rfqId)) {
           return { valid: false, reason: `RFQ_NOT_FOUND: '${rfqId}'` };
         }
+        const profileCheck = validateCanonicalBotProfileId(params.botProfileId);
+        if (!profileCheck.valid) return profileCheck;
+        if (principal?.botProfileId !== undefined) {
+          const principalProfileCheck = validateCanonicalBotProfileId(principal.botProfileId);
+          if (!principalProfileCheck.valid) return principalProfileCheck;
+        }
         const taskKind = String(params.taskKind ?? "");
         if (!BOT_ALLOWED_TASKS.has(taskKind)) {
           return {
@@ -659,6 +733,7 @@ export class LocalFoundryV2Engine {
   private applyMutation(
     canonicalAction: string,
     params: Record<string, unknown>,
+    resolvedPrincipal: AuthenticatedActorPrincipal,
   ): { targetType: TsukuruObjectTypeName; targetId: string; summary: string } {
     const nowIso = new Date(this.nowMsProvider()).toISOString();
 
@@ -1011,7 +1086,7 @@ export class LocalFoundryV2Engine {
         this.tables.TsukuruBotDraft.unshift({
           draftId,
           rfqId: String(params.rfqId),
-          botProfileId: String(params.botProfileId ?? "bot-profile:cloud-itonami-isic-4610"),
+          botProfileId: CANONICAL_BOT_PROFILE_ID,
           taskKind: String(params.taskKind),
           inferenceRail: String(params.inferenceRail ?? "itonami-on-device"),
           summary: String(params.summary ?? `ISIC 4610 ${String(params.taskKind)} 下書き`),
@@ -1030,8 +1105,8 @@ export class LocalFoundryV2Engine {
           actionApiName: String(params.actionApiName ?? "record-audit"),
           targetObjectType: String(params.targetObjectType ?? "TsukuruAuditRecord"),
           targetId: String(params.targetId ?? auditId),
-          actorKind: String(params.actorKind ?? "human"),
-          actorId: String(params.actorId ?? "did:web:awai.network"),
+          actorKind: resolvedPrincipal.actorKind,
+          actorId: resolvedPrincipal.actorId,
           operationId: opId,
           route: String(params.route ?? "local-inprocess"),
           verdict: String(params.verdict ?? "allow"),
@@ -1051,6 +1126,7 @@ export class LocalFoundryV2Engine {
     method: string,
     pathname: string,
     body?: Record<string, unknown>,
+    principal?: ActorPrincipalInput,
   ): Promise<{ status: number; body: unknown }> {
     const segments = pathname.split("/").filter(Boolean);
 
@@ -1269,8 +1345,19 @@ export class LocalFoundryV2Engine {
       );
       const params = (body?.parameters ?? {}) as Record<string, unknown>;
 
-      const validation = this.validateAction(canonical, params);
+      const validation = this.validateAction(canonical, params, principal);
       if (!validation.valid) {
+        const errorCode = validation.reason?.split(":")[0]?.trim() ?? "ACTION_VALIDATION_FAILED";
+        if (mode !== "VALIDATE_ONLY" && PRINCIPAL_FORBIDDEN_CODES.has(errorCode)) {
+          return {
+            status: 403,
+            body: {
+              errorName: errorCode,
+              errorCode,
+              message: validation.reason,
+            },
+          };
+        }
         return {
           status: 200,
           body: {
@@ -1328,7 +1415,8 @@ export class LocalFoundryV2Engine {
         };
       }
 
-      const applied = this.applyMutation(canonical, params);
+      const resolvedPrincipal = this.resolvePrincipalForAudit(params, principal);
+      const applied = this.applyMutation(canonical, params, resolvedPrincipal);
       const opId = explicitOpId || this.nextId("op");
       this.seenOperations.add(opId);
 
@@ -1339,8 +1427,8 @@ export class LocalFoundryV2Engine {
           actionApiName: canonical,
           targetObjectType: applied.targetType,
           targetId: applied.targetId,
-          actorKind: String(params.actorKind ?? "human"),
-          actorId: String(params.actorId ?? "did:web:awai.network"),
+          actorKind: resolvedPrincipal.actorKind,
+          actorId: resolvedPrincipal.actorId,
           operationId: opId,
           route: "local-inprocess",
           verdict: "allow",
@@ -1386,7 +1474,27 @@ export class LocalFoundryV2Engine {
           ? (JSON.parse(init.body) as Record<string, unknown>)
           : undefined;
 
-      const result = await this.handleRequest(method, url.pathname, parsedBody);
+      const reqHeaders = new Headers(input instanceof Request ? input.headers : undefined);
+      if (init?.headers) {
+        new Headers(init.headers).forEach((value, key) => {
+          reqHeaders.set(key, value);
+        });
+      }
+      const headerActorKind = reqHeaders.get("X-Tsukuru-Actor-Kind")?.trim();
+      const headerActorId = reqHeaders.get("X-Tsukuru-Actor-Id")?.trim();
+      const headerBotProfileId = reqHeaders.get("X-Tsukuru-Bot-Profile-Id")?.trim();
+      const principal: ActorPrincipalInput | undefined =
+        headerActorKind !== undefined ||
+        headerActorId !== undefined ||
+        headerBotProfileId !== undefined
+          ? {
+              actorKind: headerActorKind,
+              actorId: headerActorId,
+              botProfileId: headerBotProfileId,
+            }
+          : undefined;
+
+      const result = await this.handleRequest(method, url.pathname, parsedBody, principal);
       return new Response(JSON.stringify(result.body), {
         status: result.status,
         headers: { "Content-Type": "application/json" },

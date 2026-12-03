@@ -27,14 +27,26 @@ import { submitInspection, type KotobaPdsClient } from "../../kotoba/src/quality
 import { settleEscrow } from "../../kotoba/src/settle";
 import { createInitialTsukuruSeed } from "../../ontology/seed";
 import { LocalFoundryV2Engine } from "../lib/local-foundry-v2";
-import { computeBoundApprovalDigest, rankValidQuotes } from "../lib/semantic-ui-bridge";
-import { createTsukuruOsdkClient } from "../lib/tsukuru-osdk-client";
+import {
+  CANONICAL_BOT_PROFILE_ID,
+  computeBoundApprovalDigest,
+  rankValidQuotes,
+} from "../lib/semantic-ui-bridge";
+import {
+  DEFAULT_HUMAN_PRINCIPAL,
+  createTsukuruBotClient,
+  createTsukuruOsdkClient,
+} from "../lib/tsukuru-osdk-client";
 
 const FIXED_NOW_MS = Date.parse("2026-12-03T05:00:00.000Z");
 
 function makeBundle() {
   const engine = new LocalFoundryV2Engine(undefined, () => FIXED_NOW_MS);
-  return createTsukuruOsdkClient({ engine, preferTauriBridge: false });
+  return createTsukuruOsdkClient({
+    engine,
+    preferTauriBridge: false,
+    principal: DEFAULT_HUMAN_PRINCIPAL,
+  });
 }
 
 function collectFilesRecursive(dir: string): string[] {
@@ -441,13 +453,18 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
     );
   });
 
-  it("6. enforces ISIC 4610 bot boundary (allows draft-only tasks, denies human-only mutations)", async () => {
+  it("6. enforces ISIC 4610 bot allowlist, bound principal, and canonical botProfileId", async () => {
     const { client, engine } = makeBundle();
+    const botBundle = createTsukuruBotClient({
+      engine,
+      preferTauriBridge: false,
+    });
+    const initialSupplierCount = engine.getSnapshot().TsukuruSupplier.length;
 
-    await client(createBotDraft).applyAction({
+    await botBundle.client(createBotDraft).applyAction({
       draftId: "draft:test-01",
       rfqId: "rfq-20261203-mk1",
-      botProfileId: "bot-profile:cloud-itonami-isic-4610",
+      botProfileId: CANONICAL_BOT_PROFILE_ID,
       taskKind: "compare-quotes",
       inferenceRail: "itonami-on-device",
       summary: "Draft comparison",
@@ -455,15 +472,19 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
       approvalState: "draft-only",
       createdAt: "2026-12-03T05:00:00.000Z",
     });
-    expect(engine.getSnapshot().TsukuruBotDraft.some((d) => d.draftId === "draft:test-01")).toBe(
-      true,
-    );
+    expect(
+      engine
+        .getSnapshot()
+        .TsukuruBotDraft.some(
+          (d) => d.draftId === "draft:test-01" && d.botProfileId === CANONICAL_BOT_PROFILE_ID,
+        ),
+    ).toBe(true);
 
-    const botDraftInvalidTask = await client(createBotDraft).applyAction(
+    const botDraftInvalidTask = await botBundle.client(createBotDraft).applyAction(
       {
         draftId: "draft:test-bad",
         rfqId: "rfq-20261203-mk1",
-        botProfileId: "bot-profile:cloud-itonami-isic-4610",
+        botProfileId: CANONICAL_BOT_PROFILE_ID,
         taskKind: "pay-supplier-automatically",
         inferenceRail: "itonami-on-device",
         summary: "Forbidden task",
@@ -477,26 +498,131 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
       /BOT_MUTATION_FORBIDDEN/,
     );
 
-    const botAwardRes = await engine.handleRequest(
-      "POST",
-      "/api/v2/ontologies/ri.ontology.yataverse.ontology.tsukuru/actions/award-supplier-quote/apply",
+    const botRegValidation = await botBundle.client(registerSupplier).applyAction(
       {
-        options: { mode: "VALIDATE_ONLY" },
+        supplierId: "did:web:unapproved-bot-supplier.jp",
+        legalName: "Bot Blocked Supplier",
+        countryCode: "JP",
+      },
+      { $validateOnly: true },
+    );
+    expect(botRegValidation.result).toBe("INVALID");
+    expect(botRegValidation.submissionCriteria[0]?.configuredFailureMessage).toMatch(
+      /BOT_MUTATION_FORBIDDEN/,
+    );
+
+    await expect(
+      botBundle.client(registerSupplier).applyAction({
+        supplierId: "did:web:unapproved-bot-supplier.jp",
+        legalName: "Bot Blocked Supplier",
+        countryCode: "JP",
+      }),
+    ).rejects.toThrow(/BOT_MUTATION_FORBIDDEN/);
+    expect(engine.getSnapshot().TsukuruSupplier.length).toBe(initialSupplierCount);
+
+    await expect(
+      botBundle.client(awardSupplierQuote).applyAction({
+        objectToModifyParameter: "rfq-20261203-mk1",
+        awardedQuoteId: "quote:mk1-kurogane",
+      }),
+    ).rejects.toThrow(/BOT_MUTATION_FORBIDDEN/);
+
+    const spoofedBotProfile = await botBundle.client(createBotDraft).applyAction(
+      {
+        draftId: "draft:spoofed",
+        rfqId: "rfq-20261203-mk1",
+        botProfileId: "bot-profile:spoofed",
+        taskKind: "compare-quotes",
+      },
+      { $validateOnly: true },
+    );
+    expect(spoofedBotProfile.result).toBe("INVALID");
+    expect(spoofedBotProfile.submissionCriteria[0]?.configuredFailureMessage).toMatch(
+      /INVALID_BOT_PROFILE_ID/,
+    );
+
+    await expect(
+      botBundle.client(createBotDraft).applyAction({
+        draftId: "draft:spoofed-exec",
+        rfqId: "rfq-20261203-mk1",
+        botProfileId: "bot-profile:spoofed",
+        taskKind: "compare-quotes",
+      }),
+    ).rejects.toThrow(/INVALID_BOT_PROFILE_ID/);
+
+    await expect(
+      botBundle.client(createBotDraft).applyAction({
+        draftId: "draft:missing-profile-exec",
+        rfqId: "rfq-20261203-mk1",
+        botProfileId: "",
+        taskKind: "compare-quotes",
+      }),
+    ).rejects.toThrow(/INVALID_BOT_PROFILE_ID/);
+
+    const humanSpoofedProfile = await client(createBotDraft).applyAction(
+      {
+        draftId: "draft:human-spoofed",
+        rfqId: "rfq-20261203-mk1",
+        botProfileId: "bot-profile:spoofed",
+        taskKind: "compare-quotes",
+      },
+      { $validateOnly: true },
+    );
+    expect(humanSpoofedProfile.result).toBe("INVALID");
+    expect(humanSpoofedProfile.submissionCriteria[0]?.configuredFailureMessage).toMatch(
+      /INVALID_BOT_PROFILE_ID/,
+    );
+
+    const unauthenticatedClient = createTsukuruOsdkClient({
+      engine,
+      preferTauriBridge: false,
+    });
+    await expect(
+      unauthenticatedClient.client(registerSupplier).applyAction({
+        supplierId: "did:web:anon-supplier.jp",
+        legalName: "Anonymous Supplier",
+        countryCode: "JP",
+      }),
+    ).rejects.toThrow(/MISSING_ACTOR_PRINCIPAL/);
+
+    const directMissingPrincipal = await engine.handleRequest(
+      "POST",
+      "/api/v2/ontologies/ri.ontology.yataverse.ontology.tsukuru/actions/register-supplier/apply",
+      {
+        options: { mode: "VALIDATE_AND_EXECUTE" },
         parameters: {
-          actorKind: "ai-agent",
-          objectToModifyParameter: "rfq-20261203-mk1",
-          awardedQuoteId: "quote:mk1-kurogane",
+          supplierId: "did:web:anon-supplier.jp",
+          legalName: "Anonymous Supplier",
+          countryCode: "JP",
         },
       },
     );
-    const botValidation = (
-      botAwardRes.body as {
-        validation: { result: string; submissionCriteria: Array<{ configuredFailureMessage: string }> };
-      }
-    ).validation;
-    expect(botValidation.result).toBe("INVALID");
-    expect(botValidation.submissionCriteria[0]?.configuredFailureMessage).toMatch(
-      /BOT_MUTATION_FORBIDDEN/,
+    expect(directMissingPrincipal.status).toBe(403);
+    expect((directMissingPrincipal.body as { errorCode: string }).errorCode).toBe(
+      "MISSING_ACTOR_PRINCIPAL",
+    );
+
+    const mismatchedPrincipal = await engine.handleRequest(
+      "POST",
+      "/api/v2/ontologies/ri.ontology.yataverse.ontology.tsukuru/actions/create-bot-draft/apply",
+      {
+        options: { mode: "VALIDATE_AND_EXECUTE" },
+        parameters: {
+          actorKind: "human",
+          rfqId: "rfq-20261203-mk1",
+          taskKind: "compare-quotes",
+          botProfileId: CANONICAL_BOT_PROFILE_ID,
+        },
+      },
+      {
+        actorKind: "ai-agent",
+        actorId: CANONICAL_BOT_PROFILE_ID,
+        botProfileId: CANONICAL_BOT_PROFILE_ID,
+      },
+    );
+    expect(mismatchedPrincipal.status).toBe(403);
+    expect((mismatchedPrincipal.body as { errorCode: string }).errorCode).toBe(
+      "ACTOR_PRINCIPAL_MISMATCH",
     );
   });
 
@@ -573,7 +699,10 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
   });
 
   it("8. fails closed on yataverse-loopback mutations when loopback or live trade wire is unavailable", async () => {
-    const bundle = createTsukuruOsdkClient({ preferTauriBridge: false });
+    const bundle = createTsukuruOsdkClient({
+      preferTauriBridge: false,
+      principal: DEFAULT_HUMAN_PRINCIPAL,
+    });
     await bundle.client(publishRfqInquiry).applyAction(
       {
         objectToModifyParameter: "rfq-20261203-pcba",
@@ -591,7 +720,10 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
       ),
     ).rejects.toThrow(/LIVE_TRADE_WIRE_CLOSED/);
 
-    const nonTradeLoopback = createTsukuruOsdkClient({ preferTauriBridge: false });
+    const nonTradeLoopback = createTsukuruOsdkClient({
+      preferTauriBridge: false,
+      principal: DEFAULT_HUMAN_PRINCIPAL,
+    });
     await expect(
       nonTradeLoopback.runWithBoundRoute("yataverse-loopback", () =>
         nonTradeLoopback.client(TsukuruRfqInquiry).fetchPage({ $pageSize: 10 }),
@@ -693,6 +825,7 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
       engine: guardedEngine,
       preferTauriBridge: false,
       liveTradeWireEnabled: true,
+      principal: DEFAULT_HUMAN_PRINCIPAL,
     });
 
     await expect(
