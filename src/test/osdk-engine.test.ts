@@ -65,7 +65,7 @@ function collectFilesRecursive(dir: string): string[] {
 }
 
 describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
-  it("1. executes full Alibaba B2B RFQ -> artifact -> publish -> quote rank -> award -> bound PO -> QC -> shipment -> Trade Assurance", async () => {
+  it("1. executes full B2B RFQ -> artifact -> publish -> quote rank -> award -> bound PO -> QC -> shipment -> deferred payment intent", async () => {
     const { client, engine } = makeBundle();
 
     await client(createRfqInquiry).applyAction({
@@ -307,14 +307,27 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
   });
 
   it("3. rejects self-quote, currency/incoterm mismatch, MOQ > quantity, and expired quote", async () => {
-    const { client } = makeBundle();
+    const { client, engine } = makeBundle();
 
     await client(registerSupplier).applyAction({
       supplierId: "did:web:new-supplier-test.jp",
       legalName: "New Test Precision KK",
       countryCode: "JP",
-      sanctionsStatus: "clear",
+      sanctionsStatus: "unverified-self-declared",
     });
+
+    const seedSnapshot = engine.getSnapshot();
+    const nonBlockedSeedSuppliers = seedSnapshot.TsukuruSupplier.filter(
+      (s) => s.sanctionsStatus !== "blocked",
+    );
+    expect(nonBlockedSeedSuppliers.length).toBeGreaterThanOrEqual(4);
+    for (const sup of nonBlockedSeedSuppliers) {
+      expect(sup.sanctionsStatus).toBe("unverified-self-declared");
+      expect(["self-declared-demo", "self-declared-unverified"]).toContain(
+        sup.verificationTier,
+      );
+      expect(sup.exportControlTier).toBe("self-declared-unverified");
+    }
 
     const selfQuote = await client(submitSupplierQuote).applyAction(
       {
@@ -626,7 +639,7 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
     );
   });
 
-  it("7. blocks plaintext private keys, invalid Kagitaba refs, and auto-pay wires in Trade Assurance", async () => {
+  it("7. blocks plaintext private keys, invalid Kagitaba refs, and auto-pay wires in deferred payment intent", async () => {
     const { client } = makeBundle();
     const dynamicPem = ["-----BEGIN ", "PRIVATE KEY-----\nMII..."].join("");
 

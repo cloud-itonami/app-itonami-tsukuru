@@ -745,16 +745,16 @@ export class LocalFoundryV2Engine {
           legalName: String(params.legalName),
           did: String(params.did ?? supplierId),
           countryCode: String(params.countryCode),
-          verificationTier: String(params.verificationTier ?? "verified"),
+          verificationTier: String(params.verificationTier ?? "self-declared-unverified"),
           leiCode: String(params.leiCode ?? "PENDING-LEI"),
           trustScore: Number(params.trustScore ?? 90),
-          sanctionsStatus: String(params.sanctionsStatus ?? "clear"),
-          exportControlTier: String(params.exportControlTier ?? "ear-low-risk"),
+          sanctionsStatus: String(params.sanctionsStatus ?? "unverified-self-declared"),
+          exportControlTier: String(params.exportControlTier ?? "self-declared-unverified"),
           certificationsCsv: String(params.certificationsCsv ?? "ISO-9001"),
           responseRatePct: Number(params.responseRatePct ?? 95),
           onTimeDeliveryPct: Number(params.onTimeDeliveryPct ?? 95),
           yearsActive: Number(params.yearsActive ?? 5),
-          verifiedHeadCid: String(params.verifiedHeadCid ?? "bafybeipendingcid"),
+          verifiedHeadCid: String(params.verifiedHeadCid ?? "unverified-self-declared"),
           status: "active",
           updatedAt: nowIso,
         });
@@ -1078,7 +1078,7 @@ export class LocalFoundryV2Engine {
         } else {
           this.tables.TsukuruTradeAssurance.unshift(row);
         }
-        return { targetType: "TsukuruTradeAssurance", targetId: assuranceId, summary: `Trade Assurance 意図記録 (${row.disputeState}): ${assuranceId}` };
+        return { targetType: "TsukuruTradeAssurance", targetId: assuranceId, summary: `遅延支払意図記録 (非預託・保証なし) (${row.disputeState}): ${assuranceId}` };
       }
 
       case "create-bot-draft": {

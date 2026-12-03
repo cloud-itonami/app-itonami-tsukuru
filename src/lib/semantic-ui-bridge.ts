@@ -5,51 +5,51 @@ export interface ValidationResult {
   reason?: string;
 }
 
-export interface AlibabaComparisonRow {
+export interface B2bGovernanceComparisonRow {
   dimension: string;
-  alibabaCom: string;
+  typicalMarketplace: string;
   tsukuruApp: string;
 }
 
-export const ALIBABA_COMPARISON_MATRIX: AlibabaComparisonRow[] = [
+export const B2B_GOVERNANCE_COMPARISON_MATRIX: B2bGovernanceComparisonRow[] = [
   {
-    dimension: "サプライヤー審査・信用検証",
-    alibabaCom: "Verified Supplier / Gold Supplier（SGS・TUV 等のプラットフォーム中央審査バッジ）",
-    tsukuruApp: "TsukuruSupplier + TsukuruFactoryFacility（DID / LEI / 制裁・輸出管理ステータス / Yataverse CID 固定監査証跡）",
+    dimension: "サプライヤー情報・申告区分",
+    typicalMarketplace: "プラットフォーム中央審査バッジ（第三者認証・ランク表示）",
+    tsukuruApp: "TsukuruSupplier + TsukuruFactoryFacility（初期シードは架空デモ・サプライヤー情報は本人の自己申告／未審査。blocked のみ fail-closed 遮断）",
   },
   {
     dimension: "卸売カタログ・階層価格・MOQ",
-    alibabaCom: "MOQ・数量帯別単価ティア・OEM/ODM カスタマイズ可否表示",
-    tsukuruApp: "TsukuruCatalogListing（MOQ・Tier1/2/3 単価 micros・リードタイム・CAD テンプレート・stock/bto/mto/cto 対応）",
+    typicalMarketplace: "MOQ・数量帯別単価ティア・OEM/ODM カスタマイズ可否表示",
+    tsukuruApp: "TsukuruCatalogListing（MOQ・Tier1/2/3 単価・リードタイム・設計テンプレート参照・stock/bto/mto/cto デモ表示）",
   },
   {
     dimension: "引き合い (RFQ)・見積比較",
-    alibabaCom: "Buying Request (RFQ) 発行・複数サプライヤー応札・メッセージ比較",
-    tsukuruApp: "TsukuruRfqInquiry + TsukuruDesignArtifact (STEP/OpenUSD SHA-256 必須検査) + TsukuruSupplierQuote (自動ランキング助言・人間専用採択)",
+    typicalMarketplace: "RFQ 発行・複数サプライヤー応札・メッセージ比較",
+    tsukuruApp: "TsukuruRfqInquiry + TsukuruDesignArtifact（図面本体は送らず SHA-256 ハッシュのみ扱う）・TsukuruSupplierQuote（下書き比較・人間専用採択）",
   },
   {
     dimension: "サンプル・生産進捗・QC 検品",
-    alibabaCom: "サンプル発注・Production Monitoring・Pre-Shipment Inspection 連携",
-    tsukuruApp: "TsukuruSampleRequest + TsukuruPurchaseOrder (工程進捗 %) + TsukuruQualityInspection (AQL レベル・合格判定・Yataverse CID)",
+    typicalMarketplace: "サンプル発注・生産モニタリング・出荷前検品連携",
+    tsukuruApp: "TsukuruSampleRequest + TsukuruPurchaseOrder（手動確認）+ TsukuruQualityInspection（AQL 証跡記録専用・品質保証なし）",
   },
   {
     dimension: "越境物流・貿易条件 (Incoterms)",
-    alibabaCom: "Alibaba Logistics（海運/空運/通関追跡・FOB/CIF/DDP 等）",
-    tsukuruApp: "TsukuruShipment（11 種 Incoterms 整合・HS コード・輸出入通関状態・ETA 追跡）",
+    typicalMarketplace: "海運・空運・通関追跡・FOB/CIF/DDP 等",
+    tsukuruApp: "TsukuruShipment（11 種 Incoterms・6〜10 桁 HS コード・自己申告ステータス記録）",
   },
   {
-    dimension: "Trade Assurance・エスクロー・紛争",
-    alibabaCom: "プラットフォーム預託型 Trade Assurance・チャージバック/紛争解決",
-    tsukuruApp: "TsukuruTradeAssurance（非預託・遅延 USDC escrow_intent・Kagitaba 鍵参照限定・自動決済 wire fail-closed）",
+    dimension: "遅延支払意図（非預託）・紛争記録",
+    typicalMarketplace: "プラットフォーム預託型エスクロー・代金保証・紛争仲裁",
+    tsukuruApp: "TsukuruTradeAssurance（当社は資金・USDC・鍵を預からず支払を保証しない。遅延支払意図レコードのみ・kagitaba:// 利用者保管庫参照限定・取消は意図の取消）",
   },
   {
-    dimension: "AI ソーシング代理・権限統制",
-    alibabaCom: "Accio / Smart Assistant（プラットフォーム独自推奨・状態変更境界が曖昧）",
-    tsukuruApp: "ISIC 4610 commission-broker-governor（Bot は探索/下書き/見積比較のみ・publish/award/place-order は人間確認＋束縛承認必須）",
+    dimension: "AI ソーシング補助・権限統制",
+    typicalMarketplace: "自動アシスタントによる推奨・状態変更境界が曖昧",
+    tsukuruApp: "ISIC 4610 commission-broker-governor（許可リスト create-bot-draft のみ・Bot 出力は下書き。発注・承認・送金は不実行、運営者は売買非当事者）",
   },
   {
     dimension: "データ主権・監査・OSDK 統合",
-    alibabaCom: "独自クローズド SaaS DB・外部ベンダーロックイン",
+    typicalMarketplace: "独自クローズド SaaS DB・プラットフォーム預託",
     tsukuruApp: "Palantir OSDK (ri.ontology.yataverse.ontology.tsukuru) + Yataverse E2EE/CID + Tauri v3 厳格 CSP・全操作 SHA-256 監査",
   },
 ];

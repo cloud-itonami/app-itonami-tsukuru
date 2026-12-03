@@ -17,8 +17,8 @@ function renderTsukuru() {
   return bundle;
 }
 
-describe("Tsukuru Alibaba-Equivalent UI + OSDK Action Confirmation Workflows", () => {
-  it("renders Alibaba catalog & suppliers, supports theme toggle, and switches across all 6 tabs", async () => {
+describe("Tsukuru B2B Procurement Draft & Comparison UI + OSDK Action Confirmation Workflows", () => {
+  it("renders catalog & unverified demo suppliers, legal disclosures, theme toggle, and switches across all 6 tabs", async () => {
     renderTsukuru();
 
     await waitFor(() => {
@@ -26,6 +26,18 @@ describe("Tsukuru Alibaba-Equivalent UI + OSDK Action Confirmation Workflows", (
         screen.getByText(/叢雲 MK-1 アルミ削り出しサンドイッチ筐体/),
       ).toBeInTheDocument();
     });
+
+    const disclosureBanner = screen.getByRole("region", {
+      name: "仲介者境界・非預託・未審査デモ注記",
+    });
+    expect(disclosureBanner).toHaveTextContent(/運営者は売買の当事者ではなく/);
+    expect(disclosureBanner).toHaveTextContent(/架空のデモ/);
+    expect(disclosureBanner).toHaveTextContent(
+      /当社は資金・USDC・秘密鍵を預からず支払を保証しません/,
+    );
+    expect(screen.getAllByText(/未審査／自己申告/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/自己申告・未検証/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/法的判断ではありません/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "ダークテーマへ切替" }));
     expect(screen.getByRole("button", { name: "ライトテーマへ切替" })).toBeInTheDocument();
@@ -36,15 +48,24 @@ describe("Tsukuru Alibaba-Equivalent UI + OSDK Action Confirmation Workflows", (
     fireEvent.click(screen.getByRole("tab", { name: "サンプル・発注・QC 検品" }));
     expect(screen.getByText(/製造発注 \(PO\)・工程進捗モニタリング/)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("tab", { name: "越境物流・Trade Assurance" }));
-    expect(screen.getByText(/Trade Assurance・遅延エスクロー意図/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "越境物流・遅延支払意図（非預託）" }));
+    expect(
+      screen.getByText(/遅延支払意図・紛争記録（非預託・支払保証なし/),
+    ).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("tab", { name: "Alibaba 比較・ISIC 4610 統制" }));
-    expect(screen.getByText(/Alibaba.com との 8 領域機能比較/)).toBeInTheDocument();
-    expect(screen.getByText(/Verified Supplier \/ Gold Supplier/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "ISIC 4610 統制・利用境界・利用規約" }));
+    expect(screen.getByText(/B2B 調達機能比較（8 領域）/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/利用規約・仲介者境界（ISIC 4610）・資金決済・制裁\/輸出管理・運営主体/),
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: "OSDK オントロジー・監査" }));
     expect(screen.getByText(/13 Objects \/ 15 Links \/ 19 Actions/)).toBeInTheDocument();
+
+    const bodyText = document.body.textContent ?? "";
+    expect(bodyText).not.toMatch(
+      /Alibaba|Trade Assurance|Verified Supplier|Gold Supplier|ear-low-risk/i,
+    );
   });
 
   it("filters wholesale catalog listings interactively by search text and fulfillment mode", async () => {
@@ -122,10 +143,10 @@ describe("Tsukuru Alibaba-Equivalent UI + OSDK Action Confirmation Workflows", (
       expect(screen.getByRole("alert")).toHaveTextContent(/MISSING_DESIGN_ARTIFACTS/);
     });
 
-    fireEvent.click(screen.getByRole("tab", { name: "越境物流・Trade Assurance" }));
+    fireEvent.click(screen.getByRole("tab", { name: "越境物流・遅延支払意図（非預託）" }));
     const kagitabaInput = await screen.findByLabelText("Kagitaba 鍵参照 (kagitaba://<vault>/<key>)");
     fireEvent.change(kagitabaInput, { target: { value: "invalid-plaintext-wallet" } });
-    fireEvent.click(screen.getByRole("button", { name: "エスクロー意図を検証・登録 (OSDK)" }));
+    fireEvent.click(screen.getByRole("button", { name: "遅延支払意図を検証・記録 (OSDK)" }));
     await waitFor(() => {
       expect(screen.getByRole("alert")).toHaveTextContent(/INVALID_KAGITABA_REF/);
     });

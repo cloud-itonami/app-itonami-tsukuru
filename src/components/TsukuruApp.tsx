@@ -35,7 +35,7 @@ import {
 } from "@itonami/tsukuru-sdk";
 import type { TsukuruSupplierQuoteRow } from "../../ontology/seed";
 import {
-  ALIBABA_COMPARISON_MATRIX,
+  B2B_GOVERNANCE_COMPARISON_MATRIX,
   computeBoundApprovalDigest,
   formatMicrosCurrency,
   rankValidQuotes,
@@ -51,7 +51,7 @@ type TabKey =
   | "rfq-quotes"
   | "orders-qc"
   | "logistics-assurance"
-  | "alibaba-governance"
+  | "governance-boundary"
   | "ontology-audit";
 
 type Row = Record<string, unknown>;
@@ -93,10 +93,6 @@ function statusBadgeClass(status: string): string {
   if (
     [
       "active",
-      "audited-gold",
-      "verified-pro",
-      "verified",
-      "clear",
       "passed",
       "pass",
       "open",
@@ -122,11 +118,26 @@ function statusBadgeClass(status: string): string {
       "intent-recorded-fail-closed",
       "conditional-pass",
       "submitted",
+      "unverified-self-declared",
+      "self-declared-unverified",
+      "self-declared-demo",
     ].includes(s)
   ) {
     return "tsukuru-badge tsukuru-badge--warn";
   }
   return "tsukuru-badge tsukuru-badge--danger";
+}
+
+function formatSanctionsLabel(raw: string): string {
+  return raw.trim() === "blocked" ? "遮断 (fail-closed)" : "未審査／自己申告";
+}
+
+function formatExportControlLabel(raw: string): string {
+  return raw.trim() === "sanctions-denied" ? "遮断テスト対象" : "自己申告・未検証";
+}
+
+function formatSupplierTierLabel(raw: string): string {
+  return raw.trim() === "suspended" ? "停止デモ" : "架空デモ・自己申告（未検証）";
 }
 
 function extractValidationPreview(
@@ -287,8 +298,8 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
     ["catalog-suppliers", "カタログ・サプライヤー検索"],
     ["rfq-quotes", "RFQ・見積比較"],
     ["orders-qc", "サンプル・発注・QC 検品"],
-    ["logistics-assurance", "越境物流・Trade Assurance"],
-    ["alibaba-governance", "Alibaba 比較・ISIC 4610 統制"],
+    ["logistics-assurance", "越境物流・遅延支払意図（非預託）"],
+    ["governance-boundary", "ISIC 4610 統制・利用境界・利用規約"],
     ["ontology-audit", "OSDK オントロジー・監査"],
   ];
 
@@ -321,7 +332,7 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
     <div className="tsukuru-shell">
       <header className="tsukuru-header">
         <div className="tsukuru-brand">
-          <h1>Tsukuru — Alibaba 相当 B2B 調達・OEM/ODM プラットフォーム</h1>
+          <h1>Tsukuru — B2B 調達・OEM/ODM 下書き・比較ワークスペース</h1>
           <p>
             Yataverse × Palantir OSDK (
             <span className="tsukuru-mono">ri.ontology.yataverse.ontology.tsukuru</span>) · ISIC 4610
@@ -373,6 +384,23 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
         ))}
       </nav>
 
+      <section
+        className="tsukuru-card"
+        role="region"
+        aria-label="仲介者境界・非預託・未審査デモ注記"
+        style={{ marginBottom: "1rem" }}
+      >
+        <p className="tsukuru-muted" style={{ margin: 0 }}>
+          <strong>利用境界・重要注記（下書き・比較デモ）:</strong>{" "}
+          運営者は売買の当事者ではなく、商品・代金・引渡し・品質を保証しません。初期表示のサプライヤーは架空のデモであり、サプライヤー情報は本人の自己申告（未審査）、Bot
+          の出力は下書き（<code>draft-only</code>）です。当社は資金・USDC・秘密鍵を預からず支払を保証しません（
+          <code>kagitaba://</code>
+          参照は利用者自身の保管庫に限定し、運営者は払い出し権限を持たず、USDC
+          の売買の案内・媒介を行いません）。制裁・輸出管理の表示は法的判断ではなく確認は利用者の責任です（図面は
+          SHA-256 ハッシュのみを扱い、図面本体の外国送付機能はありません）。運営主体表示は Legal #480 の確定方針に従います。
+        </p>
+      </section>
+
       {loadError && (
         <div role="alert" className="tsukuru-alert">
           OSDK 読み込みエラー: {loadError}
@@ -381,13 +409,13 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
 
       <section className="tsukuru-kpi-grid" aria-label="B2B 取引サマリー">
         <div className="tsukuru-card">
-          <div className="tsukuru-muted">認証サプライヤー / 工場</div>
+          <div className="tsukuru-muted">デモ登録サプライヤー / 工場</div>
           <div className="tsukuru-kpi-value">
-            {data.suppliers.filter((s) => String(s.sanctionsStatus) === "clear").length} /{" "}
+            {data.suppliers.filter((s) => String(s.sanctionsStatus) !== "blocked").length} /{" "}
             {data.facilities.length}
           </div>
           <div className="tsukuru-muted">
-            制裁遮断中 {data.suppliers.filter((s) => String(s.sanctionsStatus) === "blocked").length} 社
+            制裁遮断デモ {data.suppliers.filter((s) => String(s.sanctionsStatus) === "blocked").length} 社（その他は未審査／自己申告）
           </div>
         </div>
         <div className="tsukuru-card">
@@ -405,11 +433,11 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
           <div className="tsukuru-muted">サンプル進行 {data.samples.length} 件</div>
         </div>
         <div className="tsukuru-card">
-          <div className="tsukuru-muted">Trade Assurance / 監査証跡</div>
+          <div className="tsukuru-muted">遅延支払意図 / 監査証跡</div>
           <div className="tsukuru-kpi-value">
             {data.assurances.length} / {data.audits.length}
           </div>
-          <div className="tsukuru-muted">自動決済 wire 閉鎖 (fail-closed)</div>
+          <div className="tsukuru-muted">非預託・支払保証なし・自動送金 wire 閉鎖</div>
         </div>
       </section>
 
@@ -422,7 +450,7 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
           {tab === "catalog-suppliers" && (
             <div role="tabpanel" id="tsukuru-panel-catalog-suppliers" aria-labelledby="tsukuru-tab-catalog-suppliers" tabIndex={0} className="tsukuru-stack" aria-label="カタログ・サプライヤー検索">
               <section className="tsukuru-card">
-                <h2>Alibaba 相当 卸売カタログ検索・MOQ / 価格ティア</h2>
+                <h2>卸売カタログ検索（架空デモ）・MOQ / 価格ティア</h2>
                 <div className="tsukuru-action-row">
                   <div className="tsukuru-field">
                     <label htmlFor="tsukuru-catalog-search">製品名・カテゴリ・HS コード検索</label>
@@ -557,15 +585,18 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
               </section>
 
               <section className="tsukuru-card">
-                <h2>サプライヤー信用台帳・工場拠点 (LEI / 制裁判定 / Yataverse CID)</h2>
+                <h2>サプライヤー一覧（架空のデモ・自己申告データ）</h2>
+                <p className="tsukuru-muted">
+                  初期表示のサプライヤーは架空のデモデータであり、各項目は本人の自己申告（未検証）です。輸出管理と制裁の確認は利用者の責任であり、本画面の表示は法的判断ではありません。
+                </p>
                 <div className="tsukuru-table-wrap">
                   <table className="tsukuru-table">
                     <thead>
                       <tr>
                         <th>サプライヤー / DID</th>
-                        <th>認証ティア / 信頼度</th>
-                        <th>制裁・輸出管理</th>
-                        <th>認証規格 / 納期実績</th>
+                        <th>申告区分（未検証）</th>
+                        <th>制裁・輸出管理（未審査／自己申告）</th>
+                        <th>認証規格（自己申告） / 納期参考</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -577,17 +608,19 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                           </td>
                           <td>
                             <span className={statusBadgeClass(String(sup.verificationTier))}>
-                              {String(sup.verificationTier)}
+                              {formatSupplierTierLabel(String(sup.verificationTier))}
                             </span>
                             <div className="tsukuru-muted">
-                              Trust {String(sup.trustScore)} · LEI {String(sup.leiCode)}
+                              参考指標 {String(sup.trustScore)} · LEI（自己申告） {String(sup.leiCode)}
                             </div>
                           </td>
                           <td>
                             <span className={statusBadgeClass(String(sup.sanctionsStatus))}>
-                              {String(sup.sanctionsStatus)}
+                              {formatSanctionsLabel(String(sup.sanctionsStatus))}
                             </span>
-                            <div className="tsukuru-muted">{String(sup.exportControlTier)}</div>
+                            <div className="tsukuru-muted">
+                              {formatExportControlLabel(String(sup.exportControlTier))}
+                            </div>
                           </td>
                           <td>
                             {String(sup.certificationsCsv) || "—"}
@@ -638,7 +671,7 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                   title="新規 RFQ 作成 (draft)"
                   triggerLabel="RFQ 下書きを作成 (OSDK)"
                   textLabel="引き合い案件タイトル"
-                  initialText="Alibaba 代替 CNC ヒートシンク筐体 OEM 引き合い"
+                  initialText="CNC ヒートシンク筐体 OEM 引き合い（デモ下書き）"
                   getCurrentRoute={() => bundle.getRouteState().route}
                   runWithBoundRoute={bundle.runWithBoundRoute}
                   buildParameters={(titleText) => ({
@@ -680,7 +713,7 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                 <section className="tsukuru-card">
                   <h2>下書き RFQ の CAD 図面添付・公開ゲート ({String(draftRfq.title)})</h2>
                   <p className="tsukuru-muted">
-                    BTO/MTO/CTO は 64文字 hex SHA-256 付きの CAD/OpenUSD 図面添付なしで公開できません (fail-closed)。
+                    BTO/MTO/CTO は 64文字 hex SHA-256 付きの CAD/OpenUSD 図面参照なしで公開できません (fail-closed)。本画面で扱うのは設計図面の SHA-256 ハッシュのみであり、図面ファイル本体を外国のサプライヤーへ送信する機能は提供しません（外為法 25 条・OFAC 確認後に対応）。
                   </p>
                   <div className="tsukuru-action-row">
                     <div className="tsukuru-field" style={{ minWidth: "320px" }}>
@@ -1146,7 +1179,7 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
           )}
 
           {tab === "logistics-assurance" && (
-            <div role="tabpanel" id="tsukuru-panel-logistics-assurance" aria-labelledby="tsukuru-tab-logistics-assurance" tabIndex={0} className="tsukuru-stack" aria-label="越境物流・Trade Assurance">
+            <div role="tabpanel" id="tsukuru-panel-logistics-assurance" aria-labelledby="tsukuru-tab-logistics-assurance" tabIndex={0} className="tsukuru-stack" aria-label="越境物流・遅延支払意図（非預託）">
               <section className="tsukuru-card">
                 <h2>越境物流・通関トラッキング (TsukuruShipment)</h2>
                 <div className="tsukuru-table-wrap">
@@ -1228,9 +1261,9 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
               </section>
 
               <section className="tsukuru-card">
-                <h2>Trade Assurance・遅延エスクロー意図・紛争管理 (Fail-Closed)</h2>
+                <h2>遅延支払意図・紛争記録（非預託・支払保証なし / Fail-Closed）</h2>
                 <p className="tsukuru-muted">
-                  平文鍵やウォレット秘密情報の入力は禁止され、<code>kagitaba://&lt;vault&gt;/&lt;key&gt;</code> 参照のみ許可されます。登録されるのは非預託の遅延支払意図（<code>deferred-usdc-escrow-intent</code>）の記録のみであり、USDC の移動・預託は発生しません（取消は意図の取消として扱われ、返金済み・預託済み残高にはなりません）。自動送金 wire は常に閉鎖されています。
+                  平文鍵やウォレット秘密情報の入力は禁止され、<code>kagitaba://&lt;vault&gt;/&lt;key&gt;</code> 参照（利用者自身の保管庫に限定）のみ許可されます。当社は資金・USDC・秘密鍵を預からず支払を保証しません（運営者は払い出し権限を持たず、USDC の売買の案内・媒介も行いません）。登録されるのは非預託の遅延支払意図（<code>deferred-usdc-escrow-intent</code>）の記録のみであり、USDC の移動・預託は発生しません（取消は意図の取消として扱われ、返金済み・預託済み残高にはなりません）。自動送金 wire は常に閉鎖されています。
                 </p>
                 <div className="tsukuru-table-wrap">
                   <table className="tsukuru-table">
@@ -1268,8 +1301,8 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
 
                 {primaryOrder && (
                   <TsukuruActionConfirmDialog
-                    title={`Trade Assurance エスクロー意図更新 (${String(primaryOrder.orderId)})`}
-                    triggerLabel="エスクロー意図を検証・登録 (OSDK)"
+                    title={`遅延支払意図の検証・記録 (${String(primaryOrder.orderId)})`}
+                    triggerLabel="遅延支払意図を検証・記録 (OSDK)"
                     textLabel="Kagitaba 鍵参照 (kagitaba://<vault>/<key>)"
                     initialText="kagitaba://tsukuru-escrow/buyer-intent-02"
                     getCurrentRoute={() => bundle.getRouteState().route}
@@ -1296,7 +1329,7 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                       return extractValidationPreview(res, [
                         `PO: ${String(primaryOrder.orderId)}`,
                         `参照 URI: ${String(params.escrowWalletRef)}`,
-                        "ポリシー: deferred-usdc-escrow-intent + fail-closed-manual-consent（非預託・支払意図記録のみ・自動送金なし）",
+                        "ポリシー: deferred-usdc-escrow-intent + fail-closed-manual-consent（非預託・当社は資金を預からず支払保証なし）",
                       ]);
                     }}
                     applyAction={async (params) => {
@@ -1309,32 +1342,50 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
             </div>
           )}
 
-          {tab === "alibaba-governance" && (
-            <div role="tabpanel" id="tsukuru-panel-alibaba-governance" aria-labelledby="tsukuru-tab-alibaba-governance" tabIndex={0} className="tsukuru-stack" aria-label="Alibaba 比較・ISIC 4610 統制">
+          {tab === "governance-boundary" && (
+            <div role="tabpanel" id="tsukuru-panel-governance-boundary" aria-labelledby="tsukuru-tab-governance-boundary" tabIndex={0} className="tsukuru-stack" aria-label="ISIC 4610 統制・利用境界・利用規約">
               <section className="tsukuru-card">
-                <h2>Alibaba.com との 8 領域機能比較</h2>
+                <h2>B2B 調達機能比較（8 領域）</h2>
                 <div className="tsukuru-table-wrap">
                   <table className="tsukuru-table">
                     <thead>
                       <tr>
                         <th>比較軸</th>
-                        <th>Alibaba.com</th>
+                        <th>一般的な中央集権型 B2B プラットフォーム</th>
                         <th>Tsukuru (Itonami App + Yataverse + Palantir OSDK)</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {ALIBABA_COMPARISON_MATRIX.map((row) => (
+                      {B2B_GOVERNANCE_COMPARISON_MATRIX.map((row) => (
                         <tr key={row.dimension}>
                           <td>
                             <strong>{row.dimension}</strong>
                           </td>
-                          <td>{row.alibabaCom}</td>
+                          <td>{row.typicalMarketplace}</td>
                           <td>{row.tsukuruApp}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
+              </section>
+
+              <section className="tsukuru-card">
+                <h2>利用規約・仲介者境界（ISIC 4610）・資金決済・制裁/輸出管理・運営主体</h2>
+                <ul>
+                  <li>
+                    <strong>仲介者境界（ISIC 4610）</strong>: 運営者は売買の当事者ではなく、商品・代金・引渡し・品質を保証しません。サプライヤー情報は本人の自己申告、シードデータは架空のデモ、Bot の出力は下書き（<code>draft-only</code>）です。
+                  </li>
+                  <li>
+                    <strong>非預託・資金決済境界</strong>: 当社は資金・USDC・秘密鍵を預からず支払を保証しません。<code>kagitaba://</code> の参照先は利用者自身の保管庫に限り、運営者は払い出し権限を持たず、USDC の売買の案内・媒介を行いません（現行実装は支払意図レコードのみ・<code>LIVE_PAYMENT_WIRE_CLOSED</code>）。実決済接続には日本・米国の弁護士確認が必須です。
+                  </li>
+                  <li>
+                    <strong>制裁・輸出管理境界</strong>: 実スクリーニング接続前は「未審査／自己申告」「自己申告・未検証」として表示します（<code>blocked</code> のみ fail-closed 遮断）。輸出管理と制裁の確認は利用者の責任であり、本画面の表示は法的判断ではありません。設計図面は SHA-256 ハッシュのみを扱い、図面本体の外国送付は外為法 25 条・OFAC 確認後まで提供しません。
+                  </li>
+                  <li>
+                    <strong>運営主体・特商法</strong>: 法人 B2B 向けかつ無料ツールの範囲では特商法 26 条 1 項 1 号により通信販売表示は非適用です（有料化・手数料導入時は全項目を表示）。運営主体表示は Legal #480 の確定方針に従い反映します。
+                  </li>
+                </ul>
               </section>
 
               <section className="tsukuru-card">
@@ -1382,7 +1433,7 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                       <option value="publish-rfq-inquiry">publish-rfq-inquiry</option>
                       <option value="award-supplier-quote">award-supplier-quote</option>
                       <option value="place-purchase-order">place-purchase-order</option>
-                      <option value="manage-trade-assurance">manage-trade-assurance</option>
+                      <option value="manage-trade-assurance">manage-trade-assurance (遅延支払意図記録)</option>
                       <option value="create-bot-draft">create-bot-draft</option>
                     </select>
                   </div>

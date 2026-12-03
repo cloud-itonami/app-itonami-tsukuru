@@ -318,7 +318,7 @@ mod tests {
             "INVALID_BOT_PROFILE_ID"
         );
         assert!(validate_supplier_sanctions("blocked").is_err());
-        assert!(validate_supplier_sanctions("clear").is_ok());
+        assert!(validate_supplier_sanctions("unverified-self-declared").is_ok());
     }
 
     #[test]
