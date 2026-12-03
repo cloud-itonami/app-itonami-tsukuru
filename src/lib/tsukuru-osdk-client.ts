@@ -29,7 +29,11 @@ export interface TsukuruClientBundle {
   engine: LocalFoundryV2Engine;
   getRouteState: () => TsukuruRouteState;
   subscribeRoute: (listener: () => void) => () => void;
-  runWithBoundRoute: <T>(route: TsukuruRoute, fn: () => Promise<T>) => Promise<T>;
+  clientForRoute: (route: TsukuruRoute) => Client;
+  runWithBoundRoute: <T>(
+    route: TsukuruRoute,
+    fn: (boundClient: Client) => Promise<T>,
+  ) => Promise<T>;
 }
 
 /** High-consequence commercial commitments stay fail-closed on live loopback until Yataverse/Torihiki/Legal wire is enabled. */
@@ -75,7 +79,6 @@ export function createTsukuruOsdkClient(options?: {
   const localFetch = engine.createFetch();
   const routeListeners = new Set<() => void>();
 
-  let activeBoundRoute: TsukuruRoute | null = null;
   let routeState: TsukuruRouteState = {
     route: "local-inprocess",
     fallbackReason: isTauriHostAvailable()
@@ -93,109 +96,146 @@ export function createTsukuruOsdkClient(options?: {
     }
   };
 
-  const fetchImpl: typeof fetch = async (input, init) => {
-    const useTauri = (options?.preferTauriBridge ?? true) && isTauriHostAvailable();
-    const boundRoute = activeBoundRoute;
-    const urlStr =
-      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-    const url = new URL(urlStr, baseUrl);
-    const method = (init?.method ?? "GET").toUpperCase();
-    const parsedBody =
-      typeof init?.body === "string" && init.body.trim().length > 0
-        ? JSON.parse(init.body)
-        : undefined;
-    const isMutating = isMutatingActionRequest(method, url.pathname, parsedBody);
-    const actionName = extractActionNameFromPath(url.pathname);
-    const liveWireEnabled = options?.liveTradeWireEnabled ?? false;
-    const principal = options?.principal;
-    const reqHeaders = new Headers(input instanceof Request ? input.headers : undefined);
-    if (init?.headers) {
-      new Headers(init.headers).forEach((value, key) => {
-        reqHeaders.set(key, value);
-      });
-    }
-    if (principal) {
-      reqHeaders.set("X-Tsukuru-Actor-Kind", principal.actorKind);
-      reqHeaders.set("X-Tsukuru-Actor-Id", principal.actorId);
-      if (principal.botProfileId !== undefined) {
-        reqHeaders.set("X-Tsukuru-Bot-Profile-Id", principal.botProfileId);
-      }
-    }
-    const localInit: RequestInit = { ...init, headers: reqHeaders };
-
-    if (
-      isMutating &&
-      (boundRoute === "yataverse-loopback" ||
-        (useTauri && boundRoute !== "local-inprocess")) &&
-      actionName &&
-      LIVE_TRADE_MUTATION_ACTIONS.has(actionName) &&
-      !liveWireEnabled
-    ) {
-      throw new Error(
-        `LIVE_TRADE_WIRE_CLOSED: ${actionName} の対外発注・エスクロー接続は Legal / Torihiki / Yataverse 権威契約確定まで fail-closed で閉鎖されています。`,
-      );
-    }
-
-    if (!useTauri) {
-      if (boundRoute === "yataverse-loopback") {
-        throw new Error(
-          "ROUTE_UNAVAILABLE_FAIL_CLOSED: yataverse-loopback 接続が利用できないため別経路への書き込みを中止しました。",
-        );
-      }
-      return localFetch(input, localInit);
-    }
-
-    try {
-      const proxied = await tauriOsdkProxy({
-        method,
-        path: `${url.pathname}${url.search}`,
-        body: parsedBody,
-        expectedRoute: boundRoute ?? undefined,
-        actorKind: principal?.actorKind,
-        actorId: principal?.actorId,
-        botProfileId: principal?.botProfileId,
-      });
-      const actualRoute: TsukuruRoute =
-        proxied.route === "yataverse-loopback" ? "yataverse-loopback" : "local-inprocess";
-
-      if (boundRoute && actualRoute !== boundRoute) {
-        throw new Error(
-          `ROUTE_MISMATCH_FAIL_CLOSED: 事前検証時の接続先 (${boundRoute}) と異なる経路 (${actualRoute}) への変更を拒否しました。`,
-        );
-      }
-
-      if (proxied.status < 500) {
-        updateRoute({
-          route: actualRoute,
-          fallbackReason: proxied.fallbackReason ?? null,
+  const createFetchForBoundRoute = (boundRoute: TsukuruRoute | null): typeof fetch => {
+    return async (input, init) => {
+      const useTauri = (options?.preferTauriBridge ?? true) && isTauriHostAvailable();
+      const urlStr =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const url = new URL(urlStr, baseUrl);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const parsedBody =
+        typeof init?.body === "string" && init.body.trim().length > 0
+          ? JSON.parse(init.body)
+          : undefined;
+      const isMutating = isMutatingActionRequest(method, url.pathname, parsedBody);
+      const actionName = extractActionNameFromPath(url.pathname);
+      const liveWireEnabled = options?.liveTradeWireEnabled ?? false;
+      const principal = options?.principal;
+      const reqHeaders = new Headers(input instanceof Request ? input.headers : undefined);
+      if (init?.headers) {
+        new Headers(init.headers).forEach((value, key) => {
+          reqHeaders.set(key, value);
         });
       }
-
-      return new Response(JSON.stringify(proxied.body), {
-        status: proxied.status,
-        headers: { "Content-Type": "application/json" },
-      });
-    } catch (error) {
-      if (boundRoute === "yataverse-loopback" || isMutating) {
-        throw error instanceof Error
-          ? error
-          : new Error(`ROUTE_UNAVAILABLE_FAIL_CLOSED: ${String(error)}`);
+      if (principal) {
+        reqHeaders.set("X-Tsukuru-Actor-Kind", principal.actorKind);
+        reqHeaders.set("X-Tsukuru-Actor-Id", principal.actorId);
+        if (principal.botProfileId !== undefined) {
+          reqHeaders.set("X-Tsukuru-Bot-Profile-Id", principal.botProfileId);
+        }
       }
-      updateRoute({
-        route: "local-inprocess",
-        fallbackReason: error instanceof Error ? error.message : String(error),
-      });
-      return localFetch(input, localInit);
-    }
+      const localInit: RequestInit = { ...init, headers: reqHeaders };
+
+      if (
+        isMutating &&
+        (boundRoute === "yataverse-loopback" ||
+          (useTauri && boundRoute !== "local-inprocess")) &&
+        actionName &&
+        LIVE_TRADE_MUTATION_ACTIONS.has(actionName) &&
+        !liveWireEnabled
+      ) {
+        throw new Error(
+          `LIVE_TRADE_WIRE_CLOSED: ${actionName} の対外発注・エスクロー接続は Legal / Torihiki / Yataverse 権威契約確定まで fail-closed で閉鎖されています。`,
+        );
+      }
+
+      // On desktop (and tests), requests explicitly bound to local-inprocess must run
+      // directly against LocalFoundryV2Engine rather than hitting the 501 Rust placeholder store.
+      if (boundRoute === "local-inprocess") {
+        return localFetch(input, localInit);
+      }
+
+      if (boundRoute === "yataverse-loopback") {
+        if (!useTauri) {
+          throw new Error(
+            "ROUTE_UNAVAILABLE_FAIL_CLOSED: yataverse-loopback 接続が利用できないため別経路への書き込みを中止しました。",
+          );
+        }
+        if (routeState.route !== "yataverse-loopback" && routeState.fallbackReason !== null) {
+          throw new Error(
+            `ROUTE_MISMATCH_FAIL_CLOSED: 現在の接続先 (${routeState.route}) は要求経路 (${boundRoute}) と一致しないため送信前に中止しました (${routeState.fallbackReason})。`,
+          );
+        }
+      }
+
+      if (!useTauri) {
+        return localFetch(input, localInit);
+      }
+
+      try {
+        const proxied = await tauriOsdkProxy({
+          method,
+          path: `${url.pathname}${url.search}`,
+          body: parsedBody,
+          expectedRoute: boundRoute ?? undefined,
+          actorKind: principal?.actorKind,
+          actorId: principal?.actorId,
+          botProfileId: principal?.botProfileId,
+        });
+        const actualRoute: TsukuruRoute =
+          proxied.route === "yataverse-loopback" ? "yataverse-loopback" : "local-inprocess";
+
+        if (boundRoute && actualRoute !== boundRoute) {
+          throw new Error(
+            `ROUTE_MISMATCH_FAIL_CLOSED: 事前検証時の接続先 (${boundRoute}) と異なる経路 (${actualRoute}) への変更を拒否しました。`,
+          );
+        }
+
+        if (
+          boundRoute === null &&
+          !isMutating &&
+          actualRoute === "local-inprocess" &&
+          proxied.status === 501
+        ) {
+          updateRoute({
+            route: "local-inprocess",
+            fallbackReason:
+              proxied.fallbackReason ?? "ループバック未接続のためローカル Foundry v2 を使用",
+          });
+          return localFetch(input, localInit);
+        }
+
+        if (proxied.status < 500) {
+          updateRoute({
+            route: actualRoute,
+            fallbackReason: proxied.fallbackReason ?? null,
+          });
+        }
+
+        return new Response(JSON.stringify(proxied.body), {
+          status: proxied.status,
+          headers: { "Content-Type": "application/json" },
+        });
+      } catch (error) {
+        if (boundRoute === "yataverse-loopback" || isMutating) {
+          throw error instanceof Error
+            ? error
+            : new Error(`ROUTE_UNAVAILABLE_FAIL_CLOSED: ${String(error)}`);
+        }
+        updateRoute({
+          route: "local-inprocess",
+          fallbackReason: error instanceof Error ? error.message : String(error),
+        });
+        return localFetch(input, localInit);
+      }
+    };
   };
 
-  const client = createClient(
-    baseUrl,
-    ontologyRid,
-    async () => "local-host-mediated",
-    undefined,
-    fetchImpl,
-  );
+  const makeBoundClient = (boundRoute: TsukuruRoute | null): Client =>
+    createClient(
+      baseUrl,
+      ontologyRid,
+      async () => "local-host-mediated",
+      undefined,
+      createFetchForBoundRoute(boundRoute),
+    );
+
+  const client = makeBoundClient(null);
+  const localBoundClient = makeBoundClient("local-inprocess");
+  const loopbackBoundClient = makeBoundClient("yataverse-loopback");
+
+  const clientForRoute = (route: TsukuruRoute): Client =>
+    route === "yataverse-loopback" ? loopbackBoundClient : localBoundClient;
 
   return {
     client,
@@ -205,14 +245,9 @@ export function createTsukuruOsdkClient(options?: {
       routeListeners.add(listener);
       return () => routeListeners.delete(listener);
     },
+    clientForRoute,
     runWithBoundRoute: async (route, fn) => {
-      const previous = activeBoundRoute;
-      activeBoundRoute = route;
-      try {
-        return await fn();
-      } finally {
-        activeBoundRoute = previous;
-      }
+      return await fn(clientForRoute(route));
     },
   };
 }

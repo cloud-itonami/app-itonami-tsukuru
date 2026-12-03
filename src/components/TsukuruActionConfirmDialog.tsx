@@ -1,3 +1,4 @@
+import type { Client } from "@osdk/client";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import type { TsukuruRoute } from "../lib/tsukuru-osdk-client";
 
@@ -17,10 +18,13 @@ export interface TsukuruActionConfirmDialogProps<TParams> {
   textPlaceholder?: string;
   showTextInput?: boolean;
   buildParameters: (inputText: string) => TParams;
-  validateDryRun: (params: TParams) => Promise<TsukuruValidationPreview>;
-  applyAction: (params: TParams) => Promise<void>;
+  validateDryRun: (params: TParams, boundClient?: Client) => Promise<TsukuruValidationPreview>;
+  applyAction: (params: TParams, boundClient?: Client) => Promise<void>;
   getCurrentRoute?: () => TsukuruRoute;
-  runWithBoundRoute?: <T>(route: TsukuruRoute, fn: () => Promise<T>) => Promise<T>;
+  runWithBoundRoute?: <T>(
+    route: TsukuruRoute,
+    fn: (boundClient: Client) => Promise<T>,
+  ) => Promise<T>;
   disabled?: boolean;
   triggerVariant?: "default" | "primary" | "danger";
   onCommitted?: () => void;
@@ -87,10 +91,11 @@ export function TsukuruActionConfirmDialog<TParams>({
     try {
       const routeAtValidation: TsukuruRoute = getCurrentRoute ? getCurrentRoute() : "local-inprocess";
       const params = buildParameters(inputText);
-      const runValidation = () => validateDryRun(params);
       const result = runWithBoundRoute
-        ? await runWithBoundRoute(routeAtValidation, runValidation)
-        : await runValidation();
+        ? await runWithBoundRoute(routeAtValidation, (boundClient) =>
+            validateDryRun(params, boundClient),
+          )
+        : await validateDryRun(params);
       setPreview(result);
       if (!result.valid) {
         setPhase("error");
@@ -107,6 +112,9 @@ export function TsukuruActionConfirmDialog<TParams>({
   }
 
   function handleClose() {
+    if (phase === "submitting") {
+      return;
+    }
     setOpen(false);
     setValidatedBinding(null);
     triggerRef.current?.focus();
@@ -123,6 +131,9 @@ export function TsukuruActionConfirmDialog<TParams>({
   function handleDialogKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key === "Escape") {
       event.preventDefault();
+      if (phase === "submitting") {
+        return;
+      }
       handleClose();
       return;
     }
@@ -168,11 +179,12 @@ export function TsukuruActionConfirmDialog<TParams>({
 
     setPhase("submitting");
     try {
-      const runApply = () => applyAction(binding.params);
       if (runWithBoundRoute) {
-        await runWithBoundRoute(binding.route, runApply);
+        await runWithBoundRoute(binding.route, (boundClient) =>
+          applyAction(binding.params, boundClient),
+        );
       } else {
-        await runApply();
+        await applyAction(binding.params);
       }
       setOpen(false);
       setValidatedBinding(null);

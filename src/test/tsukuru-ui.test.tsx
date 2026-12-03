@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ItonamiOsdkRoot } from "../components/ItonamiOsdkRoot";
+import { TsukuruActionConfirmDialog } from "../components/TsukuruActionConfirmDialog";
 import { TsukuruApp } from "../components/TsukuruApp";
 import { DEFAULT_HUMAN_PRINCIPAL, createTsukuruOsdkClient } from "../lib/tsukuru-osdk-client";
 
@@ -226,5 +227,52 @@ describe("Tsukuru B2B Procurement Draft & Comparison UI + OSDK Action Confirmati
       "id",
       "tsukuru-panel-catalog-suppliers",
     );
+  });
+
+  it("keeps confirmation dialog open on Escape while submitting until commit settles", async () => {
+    let resolveApply!: () => void;
+    let committed = 0;
+
+    render(
+      <TsukuruActionConfirmDialog
+        title="遅延更新テスト"
+        triggerLabel="送信開始"
+        showTextInput={false}
+        buildParameters={() => ({ id: "1" })}
+        validateDryRun={async () => ({ valid: true, previewLines: ["preview-ok"] })}
+        applyAction={async () => {
+          await new Promise<void>((resolve) => {
+            resolveApply = resolve;
+          });
+        }}
+        onCommitted={() => {
+          committed += 1;
+        }}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "送信開始" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "実行を確定" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "適用中..." })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "キャンセル" })).toBeDisabled();
+    });
+
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(committed).toBe(0);
+
+    await act(async () => {
+      resolveApply();
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(screen.getByRole("status")).toHaveTextContent(/遅延更新テスト/);
+    });
+    expect(committed).toBe(1);
   });
 });

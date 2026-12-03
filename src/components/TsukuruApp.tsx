@@ -140,7 +140,7 @@ function formatSupplierTierLabel(raw: string): string {
   return raw.trim() === "suspended" ? "停止デモ" : "架空デモ・自己申告（未検証）";
 }
 
-function extractValidationPreview(
+export function extractValidationPreview(
   res: unknown,
   previewLines: string[],
 ): TsukuruValidationPreview {
@@ -153,10 +153,10 @@ function extractValidationPreview(
     };
   };
   const v = payload?.validation ?? payload;
-  if (v && v.result !== "VALID") {
+  if (!v || v.result !== "VALID") {
     const reason =
-      v.submissionCriteria?.find((c) => c.configuredFailureMessage)?.configuredFailureMessage ??
-      "OSDK VALIDATE_ONLY で拒否されました。";
+      v?.submissionCriteria?.find((c) => c.configuredFailureMessage)?.configuredFailureMessage ??
+      "OSDK 事前検証 (VALIDATE_ONLY) で明示的な VALID が得られなかったため失敗しました。";
     return { valid: false, reason };
   }
   return { valid: true, previewLines };
@@ -566,9 +566,8 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                       evaluationNotes: `${String(primaryListing.title)} サンプル依頼`,
                       updatedAt: new Date().toISOString(),
                     })}
-                    validateDryRun={async (params) => {
-                      const res = await bundle
-                        .client(requestProductSample)
+                    validateDryRun={async (params, boundClient) => {
+                      const res = await (boundClient ?? bundle.client)(requestProductSample)
                         .applyAction(params, { $validateOnly: true });
                       return extractValidationPreview(res, [
                         `対象 SKU: ${String(primaryListing.title)}`,
@@ -576,8 +575,8 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                         `数量: ${String(params.quantity)} pcs (${String(params.shippingIncoterm)})`,
                       ]);
                     }}
-                    applyAction={async (params) => {
-                      await bundle.client(requestProductSample).applyAction(params);
+                    applyAction={async (params, boundClient) => {
+                      await (boundClient ?? bundle.client)(requestProductSample).applyAction(params);
                     }}
                     onCommitted={() => void refreshAll()}
                   />
@@ -693,17 +692,16 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                     createdAt: new Date().toISOString(),
                     updatedAt: new Date().toISOString(),
                   })}
-                  validateDryRun={async (params) => {
-                    const res = await bundle
-                      .client(createRfqInquiry)
+                  validateDryRun={async (params, boundClient) => {
+                    const res = await (boundClient ?? bundle.client)(createRfqInquiry)
                       .applyAction(params, { $validateOnly: true });
                     return extractValidationPreview(res, [
                       `案件: ${String(params.title)}`,
                       `形態: ${String(params.fulfillmentMode)} · 数量: ${String(params.quantity)} pcs · FOB JP`,
                     ]);
                   }}
-                  applyAction={async (params) => {
-                    await bundle.client(createRfqInquiry).applyAction(params);
+                  applyAction={async (params, boundClient) => {
+                    await (boundClient ?? bundle.client)(createRfqInquiry).applyAction(params);
                   }}
                   onCommitted={() => void refreshAll()}
                 />
@@ -747,17 +745,16 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                         uploadedBy: "did:web:awai.network",
                         createdAt: new Date().toISOString(),
                       })}
-                      validateDryRun={async (params) => {
-                        const res = await bundle
-                          .client(attachDesignArtifact)
+                      validateDryRun={async (params, boundClient) => {
+                        const res = await (boundClient ?? bundle.client)(attachDesignArtifact)
                           .applyAction(params, { $validateOnly: true });
                         return extractValidationPreview(res, [
                           `対象 RFQ: ${String(draftRfq.rfqId)}`,
                           `図面: ${String(params.name)} (SHA-256: ${String(params.sha256).slice(0, 16)}...)`,
                         ]);
                       }}
-                      applyAction={async (params) => {
-                        await bundle.client(attachDesignArtifact).applyAction(params);
+                      applyAction={async (params, boundClient) => {
+                        await (boundClient ?? bundle.client)(attachDesignArtifact).applyAction(params);
                       }}
                       onCommitted={() => void refreshAll()}
                     />
@@ -773,17 +770,16 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                         state: "open",
                         updatedAt: new Date().toISOString(),
                       })}
-                      validateDryRun={async (params) => {
-                        const res = await bundle
-                          .client(publishRfqInquiry)
+                      validateDryRun={async (params, boundClient) => {
+                        const res = await (boundClient ?? bundle.client)(publishRfqInquiry)
                           .applyAction(params, { $validateOnly: true });
                         return extractValidationPreview(res, [
                           `RFQ: ${String(draftRfq.rfqId)} (${String(draftRfq.fulfillmentMode)})`,
                           "状態遷移: draft → open（人間確認必須）",
                         ]);
                       }}
-                      applyAction={async (params) => {
-                        await bundle.client(publishRfqInquiry).applyAction(params);
+                      applyAction={async (params, boundClient) => {
+                        await (boundClient ?? bundle.client)(publishRfqInquiry).applyAction(params);
                       }}
                       onCommitted={() => void refreshAll()}
                     />
@@ -842,18 +838,20 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                                   state: "awarded",
                                   updatedAt: new Date().toISOString(),
                                 })}
-                                validateDryRun={async (params) => {
-                                  const res = await bundle
-                                    .client(awardSupplierQuote)
-                                    .applyAction(params, { $validateOnly: true });
+                                validateDryRun={async (params, boundClient) => {
+                                  const res = await (boundClient ?? bundle.client)(
+                                    awardSupplierQuote,
+                                  ).applyAction(params, { $validateOnly: true });
                                   return extractValidationPreview(res, [
                                     `RFQ: ${String(openRfq.rfqId)}`,
                                     `採択見積: ${q.quoteId} (${q.supplierId})`,
                                     `総額: ${formatMicrosCurrency(q.totalMicros, q.currency)}`,
                                   ]);
                                 }}
-                                applyAction={async (params) => {
-                                  await bundle.client(awardSupplierQuote).applyAction(params);
+                                applyAction={async (params, boundClient) => {
+                                  await (boundClient ?? bundle.client)(
+                                    awardSupplierQuote,
+                                  ).applyAction(params);
                                 }}
                                 onCommitted={() => void refreshAll()}
                               />
@@ -886,17 +884,16 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                         approvalState: "draft-only",
                         createdAt: new Date().toISOString(),
                       })}
-                      validateDryRun={async (params) => {
-                        const res = await bundle
-                          .client(createBotDraft)
+                      validateDryRun={async (params, boundClient) => {
+                        const res = await (boundClient ?? bundle.client)(createBotDraft)
                           .applyAction(params, { $validateOnly: true });
                         return extractValidationPreview(res, [
                           `Bot Profile: ${String(params.botProfileId)}`,
                           `タスク種別: ${String(params.taskKind)} (RFQ 状態は不変)`,
                         ]);
                       }}
-                      applyAction={async (params) => {
-                        await bundle.client(createBotDraft).applyAction(params);
+                      applyAction={async (params, boundClient) => {
+                        await (boundClient ?? bundle.client)(createBotDraft).applyAction(params);
                       }}
                       onCommitted={() => void refreshAll()}
                     />
@@ -956,9 +953,8 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                           summary: `PO 確定: ${String(awardedRfq.title)}`,
                           updatedAt: new Date().toISOString(),
                         })}
-                        validateDryRun={async (params) => {
-                          const res = await bundle
-                            .client(placePurchaseOrder)
+                        validateDryRun={async (params, boundClient) => {
+                          const res = await (boundClient ?? bundle.client)(placePurchaseOrder)
                             .applyAction(params, { $validateOnly: true });
                           return extractValidationPreview(res, [
                             `見積束縛 SHA-256: ${digest.slice(0, 24)}...`,
@@ -966,8 +962,10 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                             "注意: 決済は自動実行されず escrow_intent のみ記録されます。",
                           ]);
                         }}
-                        applyAction={async (params) => {
-                          await bundle.client(placePurchaseOrder).applyAction(params);
+                        applyAction={async (params, boundClient) => {
+                          await (boundClient ?? bundle.client)(placePurchaseOrder).applyAction(
+                            params,
+                          );
                         }}
                         onCommitted={() => void refreshAll()}
                       />
@@ -1071,17 +1069,18 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                         progressPct: 95,
                         updatedAt: new Date().toISOString(),
                       })}
-                      validateDryRun={async (params) => {
-                        const res = await bundle
-                          .client(updateProductionProgress)
+                      validateDryRun={async (params, boundClient) => {
+                        const res = await (boundClient ?? bundle.client)(updateProductionProgress)
                           .applyAction(params, { $validateOnly: true });
                         return extractValidationPreview(res, [
                           `対象 PO: ${String(primaryOrder.orderId)}`,
                           `更新後: ready-to-ship (${String(params.progressPct)}%)`,
                         ]);
                       }}
-                      applyAction={async (params) => {
-                        await bundle.client(updateProductionProgress).applyAction(params);
+                      applyAction={async (params, boundClient) => {
+                        await (boundClient ?? bundle.client)(updateProductionProgress).applyAction(
+                          params,
+                        );
                       }}
                       onCommitted={() => void refreshAll()}
                     />
@@ -1106,17 +1105,18 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                         inspectedAt: new Date().toISOString(),
                         updatedAt: new Date().toISOString(),
                       })}
-                      validateDryRun={async (params) => {
-                        const res = await bundle
-                          .client(recordQualityInspection)
+                      validateDryRun={async (params, boundClient) => {
+                        const res = await (boundClient ?? bundle.client)(recordQualityInspection)
                           .applyAction(params, { $validateOnly: true });
                         return extractValidationPreview(res, [
                           `PO: ${String(primaryOrder.orderId)}`,
                           `判定: pass · CID: ${String(params.evidenceCid)}`,
                         ]);
                       }}
-                      applyAction={async (params) => {
-                        await bundle.client(recordQualityInspection).applyAction(params);
+                      applyAction={async (params, boundClient) => {
+                        await (boundClient ?? bundle.client)(recordQualityInspection).applyAction(
+                          params,
+                        );
                       }}
                       onCommitted={() => void refreshAll()}
                     />
@@ -1243,17 +1243,16 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                       status: "booked",
                       updatedAt: new Date().toISOString(),
                     })}
-                    validateDryRun={async (params) => {
-                      const res = await bundle
-                        .client(upsertShipment)
+                    validateDryRun={async (params, boundClient) => {
+                      const res = await (boundClient ?? bundle.client)(upsertShipment)
                         .applyAction(params, { $validateOnly: true });
                       return extractValidationPreview(res, [
                         `PO: ${String(primaryOrder.orderId)}`,
                         `追跡: ${String(params.trackingCode)} (${String(params.incoterm)})`,
                       ]);
                     }}
-                    applyAction={async (params) => {
-                      await bundle.client(upsertShipment).applyAction(params);
+                    applyAction={async (params, boundClient) => {
+                      await (boundClient ?? bundle.client)(upsertShipment).applyAction(params);
                     }}
                     onCommitted={() => void refreshAll()}
                   />
@@ -1322,9 +1321,8 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                       wirePolicy: "fail-closed-manual-consent",
                       updatedAt: new Date().toISOString(),
                     })}
-                    validateDryRun={async (params) => {
-                      const res = await bundle
-                        .client(manageTradeAssurance)
+                    validateDryRun={async (params, boundClient) => {
+                      const res = await (boundClient ?? bundle.client)(manageTradeAssurance)
                         .applyAction(params, { $validateOnly: true });
                       return extractValidationPreview(res, [
                         `PO: ${String(primaryOrder.orderId)}`,
@@ -1332,8 +1330,8 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                         "ポリシー: deferred-usdc-escrow-intent + fail-closed-manual-consent（非預託・当社は資金を預からず支払保証なし）",
                       ]);
                     }}
-                    applyAction={async (params) => {
-                      await bundle.client(manageTradeAssurance).applyAction(params);
+                    applyAction={async (params, boundClient) => {
+                      await (boundClient ?? bundle.client)(manageTradeAssurance).applyAction(params);
                     }}
                     onCommitted={() => void refreshAll()}
                   />

@@ -26,6 +26,7 @@ import { openIntent, refundIntent } from "../../kotoba/src/escrow";
 import { submitInspection, type KotobaPdsClient } from "../../kotoba/src/qualityInspection";
 import { settleEscrow } from "../../kotoba/src/settle";
 import { createInitialTsukuruSeed } from "../../ontology/seed";
+import { extractValidationPreview } from "../components/TsukuruApp";
 import { LocalFoundryV2Engine } from "../lib/local-foundry-v2";
 import {
   CANONICAL_BOT_PROFILE_ID,
@@ -724,22 +725,66 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
       { $validateOnly: true },
     );
 
-    await expect(
-      bundle.runWithBoundRoute("yataverse-loopback", () =>
-        bundle.client(publishRfqInquiry).applyAction({
+    const originalTauri = window.__TAURI_INTERNALS__;
+    let postInvokeCalls = 0;
+    const loopbackEngine = new LocalFoundryV2Engine(undefined, () => FIXED_NOW_MS);
+    window.__TAURI_INTERNALS__ = {
+      invoke: async <T,>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+        if (cmd !== "tsukuru_osdk_request") {
+          throw new Error(`Unexpected cmd: ${cmd}`);
+        }
+        const req = args?.request as {
+          method: string;
+          path: string;
+          body?: Record<string, unknown>;
+        };
+        if (req.method !== "GET") {
+          postInvokeCalls += 1;
+        }
+        const localRes = await loopbackEngine.handleRequest(req.method, req.path, req.body);
+        return {
+          status: localRes.status,
+          route: "yataverse-loopback",
+          body: localRes.body,
+          fallbackReason: null,
+        } as T;
+      },
+    };
+    try {
+      const loopbackBundle = createTsukuruOsdkClient({
+        engine: loopbackEngine,
+        preferTauriBridge: true,
+        principal: DEFAULT_HUMAN_PRINCIPAL,
+      });
+
+      await expect(
+        loopbackBundle.runWithBoundRoute("yataverse-loopback", (boundClient) =>
+          boundClient(publishRfqInquiry).applyAction({
+            objectToModifyParameter: "rfq-20261203-pcba",
+            state: "open",
+          }),
+        ),
+      ).rejects.toThrow(/LIVE_TRADE_WIRE_CLOSED/);
+
+      await expect(
+        loopbackBundle.client(publishRfqInquiry).applyAction({
           objectToModifyParameter: "rfq-20261203-pcba",
           state: "open",
         }),
-      ),
-    ).rejects.toThrow(/LIVE_TRADE_WIRE_CLOSED/);
+      ).rejects.toThrow(/LIVE_TRADE_WIRE_CLOSED/);
+
+      expect(postInvokeCalls).toBe(0);
+    } finally {
+      window.__TAURI_INTERNALS__ = originalTauri;
+    }
 
     const nonTradeLoopback = createTsukuruOsdkClient({
       preferTauriBridge: false,
       principal: DEFAULT_HUMAN_PRINCIPAL,
     });
     await expect(
-      nonTradeLoopback.runWithBoundRoute("yataverse-loopback", () =>
-        nonTradeLoopback.client(TsukuruRfqInquiry).fetchPage({ $pageSize: 10 }),
+      nonTradeLoopback.runWithBoundRoute("yataverse-loopback", (boundClient) =>
+        boundClient(TsukuruRfqInquiry).fetchPage({ $pageSize: 10 }),
       ),
     ).rejects.toThrow(/ROUTE_UNAVAILABLE_FAIL_CLOSED/);
   });
@@ -970,5 +1015,131 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
     expect(refunded.intentOnly).toBe(true);
     expect(refunded.fundsMoved).toBe(false);
     expect(refunded.cancellationKind).toBe("intent-cancelled-no-funds-moved");
+  });
+
+  it("13. isolates overlapping bound routes per request, routes desktop local-inprocess directly to TS engine, and requires explicit VALID", async () => {
+    let releaseLocal!: () => void;
+    const localGate = new Promise<void>((resolve) => {
+      releaseLocal = resolve;
+    });
+
+    const originalTauri = window.__TAURI_INTERNALS__;
+    let loopbackOnline = true;
+    let totalInvokeCalls = 0;
+    let postInvokeCalls = 0;
+    let unboundReadEngine: LocalFoundryV2Engine | null = null;
+    window.__TAURI_INTERNALS__ = {
+      invoke: async <T,>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+        totalInvokeCalls += 1;
+        if (cmd !== "tsukuru_osdk_request") {
+          throw new Error(`Unexpected invoke: ${cmd}`);
+        }
+        const req = args?.request as {
+          method: string;
+          path: string;
+          body?: Record<string, unknown>;
+        };
+        if (req.method !== "GET") {
+          postInvokeCalls += 1;
+        }
+        if (loopbackOnline && req.method === "GET" && unboundReadEngine) {
+          const res = await unboundReadEngine.handleRequest(req.method, req.path, req.body);
+          return {
+            status: res.status,
+            route: "yataverse-loopback",
+            body: res.body,
+            fallbackReason: null,
+          } as T;
+        }
+        return {
+          status: 501,
+          route: "local-inprocess",
+          body: { errorCode: "LOCAL_HOST_STORE_DELEGATED_TO_FRONTEND" },
+          fallbackReason: "loopback unreachable (test)",
+        } as T;
+      },
+    };
+
+    try {
+      const bundle = createTsukuruOsdkClient({
+        preferTauriBridge: true,
+        principal: DEFAULT_HUMAN_PRINCIPAL,
+      });
+      unboundReadEngine = bundle.engine;
+
+      // Concurrent overlapping calls: local-inprocess executes directly against TS engine (0 invoke calls),
+      // while yataverse-loopback fails closed independently with LIVE_TRADE_WIRE_CLOSED (0 POST invoke calls).
+      const localPromise = bundle.runWithBoundRoute("local-inprocess", async (boundClient) => {
+        await localGate;
+        const page = await boundClient(TsukuruRfqInquiry).fetchPage({ $pageSize: 5 });
+        const check = await boundClient(registerSupplier).applyAction(
+          {
+            supplierId: "did:web:desktop-local-test.jp",
+            legalName: "Desktop Local Engine Supplier",
+            countryCode: "JP",
+          },
+          { $validateOnly: true },
+        );
+        await boundClient(registerSupplier).applyAction({
+          supplierId: "did:web:desktop-local-test.jp",
+          legalName: "Desktop Local Engine Supplier",
+          countryCode: "JP",
+        });
+        return { pageCount: page.data.length, validResult: check.result };
+      });
+
+      const loopbackBlockedPromise = bundle.runWithBoundRoute(
+        "yataverse-loopback",
+        (boundClient) =>
+          boundClient(publishRfqInquiry).applyAction({
+            objectToModifyParameter: "rfq-20261203-pcba",
+            state: "open",
+          }),
+      );
+
+      await expect(loopbackBlockedPromise).rejects.toThrow(/LIVE_TRADE_WIRE_CLOSED/);
+      releaseLocal();
+      const localOut = await localPromise;
+      expect(localOut.pageCount).toBeGreaterThanOrEqual(2);
+      expect(localOut.validResult).toBe("VALID");
+      expect(postInvokeCalls).toBe(0);
+      expect(
+        bundle
+          .engine
+          .getSnapshot()
+          .TsukuruSupplier.some((s) => s.supplierId === "did:web:desktop-local-test.jp"),
+      ).toBe(true);
+
+      // Loopback drops offline: localPromise used 0 invokes and loopbackBlockedPromise used 1 GET metadata invoke;
+      // unbound read probes Tauri bridge (metadata + objects = 2 invokes), falls back on 501, and flips routeState.
+      loopbackOnline = false;
+      const callsBeforeUnbound = totalInvokeCalls;
+      expect(callsBeforeUnbound).toBe(1);
+      const unboundPage = await bundle.client(TsukuruRfqInquiry).fetchPage({ $pageSize: 5 });
+      expect(unboundPage.data.length).toBeGreaterThanOrEqual(2);
+      expect(totalInvokeCalls).toBe(callsBeforeUnbound + 2);
+      expect(bundle.getRouteState().route).toBe("local-inprocess");
+      expect(bundle.getRouteState().fallbackReason).toMatch(/loopback unreachable/);
+
+      // A bound loopback request now aborts BEFORE calling Tauri invoke due to pre-send route mismatch check.
+      const callsBeforeMismatch = totalInvokeCalls;
+      await expect(
+        bundle.runWithBoundRoute("yataverse-loopback", (boundClient) =>
+          boundClient(TsukuruRfqInquiry).fetchPage({ $pageSize: 5 }),
+        ),
+      ).rejects.toThrow(/ROUTE_MISMATCH_FAIL_CLOSED/);
+      expect(totalInvokeCalls).toBe(callsBeforeMismatch);
+    } finally {
+      window.__TAURI_INTERNALS__ = originalTauri;
+    }
+
+    expect(extractValidationPreview(null, ["a"]).valid).toBe(false);
+    expect(extractValidationPreview(undefined, ["a"]).valid).toBe(false);
+    expect(extractValidationPreview({}, ["a"]).valid).toBe(false);
+    expect(extractValidationPreview({ validation: {} }, ["a"]).valid).toBe(false);
+    expect(extractValidationPreview({ validation: { result: "VALID" } }, ["a"])).toEqual({
+      valid: true,
+      previewLines: ["a"],
+    });
   });
 });

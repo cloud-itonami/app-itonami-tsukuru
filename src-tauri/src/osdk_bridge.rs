@@ -281,6 +281,43 @@ impl OsdkBridge {
                     return Self::gate_violation_response(violation);
                 }
 
+                if let Some(sanctions) = params
+                    .and_then(|p| p.get("sanctionsStatus"))
+                    .and_then(|v| v.as_str())
+                {
+                    if let Err(violation) = gate::validate_supplier_sanctions(sanctions) {
+                        return Self::gate_violation_response(violation);
+                    }
+                }
+                if matches!(
+                    action_name,
+                    "attach-design-artifact" | "attachDesignArtifact"
+                ) {
+                    let sha = params
+                        .and_then(|p| p.get("sha256"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if let Err(violation) = gate::validate_sha256_hex(sha) {
+                        return Self::gate_violation_response(violation);
+                    }
+                }
+                if let Some(hs) = params
+                    .and_then(|p| p.get("hsCode"))
+                    .and_then(|v| v.as_str())
+                {
+                    if let Err(violation) = gate::validate_hs_code(hs) {
+                        return Self::gate_violation_response(violation);
+                    }
+                }
+                if let Some(incoterm) = params
+                    .and_then(|p| p.get("incoterm").or_else(|| p.get("shippingIncoterm")))
+                    .and_then(|v| v.as_str())
+                {
+                    if let Err(violation) = gate::validate_incoterm(incoterm) {
+                        return Self::gate_violation_response(violation);
+                    }
+                }
+
                 if effective_actor == Some("ai-agent")
                     || matches!(action_name, "create-bot-draft" | "createBotDraft")
                 {
@@ -591,6 +628,100 @@ mod tests {
             bot_draft_allowed_gate.body["errorCode"],
             "ROUTE_UNAVAILABLE_FAIL_CLOSED"
         );
+
+        let blocked_supplier = bridge_down.forward_or_fallback(
+            &OsdkProxyRequest {
+                method: "POST".to_string(),
+                path: "/api/v2/ontologies/ri.test/actions/register-supplier/apply".to_string(),
+                body: Some(json!({
+                    "options": { "mode": "VALIDATE_AND_EXECUTE" },
+                    "parameters": {
+                        "supplierId": "did:web:sanctioned.invalid",
+                        "legalName": "Sanctioned Entity",
+                        "countryCode": "XX",
+                        "sanctionsStatus": "blocked"
+                    }
+                })),
+                expected_route: None,
+                actor_kind: Some("human".to_string()),
+                actor_id: Some("did:web:awai.network".to_string()),
+                bot_profile_id: None,
+            },
+            &store,
+        );
+        assert_eq!(blocked_supplier.status, 403);
+        assert_eq!(
+            blocked_supplier.body["errorCode"],
+            "SANCTIONS_BLOCKED_SUPPLIER"
+        );
+
+        let invalid_sha_artifact = bridge_down.forward_or_fallback(
+            &OsdkProxyRequest {
+                method: "POST".to_string(),
+                path: "/api/v2/ontologies/ri.test/actions/attach-design-artifact/apply".to_string(),
+                body: Some(json!({
+                    "options": { "mode": "VALIDATE_AND_EXECUTE" },
+                    "parameters": {
+                        "artifactId": "art:bad-sha",
+                        "rfqId": "rfq-20261203-pcba",
+                        "kind": "step",
+                        "name": "bad.step",
+                        "sha256": "short"
+                    }
+                })),
+                expected_route: None,
+                actor_kind: Some("human".to_string()),
+                actor_id: Some("did:web:awai.network".to_string()),
+                bot_profile_id: None,
+            },
+            &store,
+        );
+        assert_eq!(invalid_sha_artifact.status, 403);
+        assert_eq!(invalid_sha_artifact.body["errorCode"], "INVALID_SHA256");
+
+        let invalid_hs = bridge_down.forward_or_fallback(
+            &OsdkProxyRequest {
+                method: "POST".to_string(),
+                path: "/api/v2/ontologies/ri.test/actions/create-rfq-inquiry/apply".to_string(),
+                body: Some(json!({
+                    "options": { "mode": "VALIDATE_AND_EXECUTE" },
+                    "parameters": {
+                        "rfqId": "rfq:bad-hs",
+                        "hsCode": "abc",
+                        "incoterm": "FOB"
+                    }
+                })),
+                expected_route: None,
+                actor_kind: Some("human".to_string()),
+                actor_id: Some("did:web:awai.network".to_string()),
+                bot_profile_id: None,
+            },
+            &store,
+        );
+        assert_eq!(invalid_hs.status, 403);
+        assert_eq!(invalid_hs.body["errorCode"], "INVALID_HS_CODE");
+
+        let invalid_incoterm = bridge_down.forward_or_fallback(
+            &OsdkProxyRequest {
+                method: "POST".to_string(),
+                path: "/api/v2/ontologies/ri.test/actions/upsert-shipment/apply".to_string(),
+                body: Some(json!({
+                    "options": { "mode": "VALIDATE_AND_EXECUTE" },
+                    "parameters": {
+                        "orderId": "po:edge-2609-batch01",
+                        "hsCode": "761699",
+                        "incoterm": "XYZ"
+                    }
+                })),
+                expected_route: None,
+                actor_kind: Some("human".to_string()),
+                actor_id: Some("did:web:awai.network".to_string()),
+                bot_profile_id: None,
+            },
+            &store,
+        );
+        assert_eq!(invalid_incoterm.status, 403);
+        assert_eq!(invalid_incoterm.body["errorCode"], "INVALID_INCOTERM");
 
         let live_trade_blocked = bridge_down.forward_or_fallback(
             &OsdkProxyRequest {
