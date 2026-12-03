@@ -676,22 +676,16 @@ export class LocalFoundryV2Engine {
         if (!this.findByPk("TsukuruPurchaseOrder", orderId)) {
           return { valid: false, reason: `ORDER_NOT_FOUND: '${orderId}'` };
         }
-        const rail =
-          params.settlementRail === undefined || params.settlementRail === null
-            ? "deferred-usdc-escrow-intent"
-            : String(params.settlementRail).trim();
-        const wirePolicy =
-          params.wirePolicy === undefined || params.wirePolicy === null
-            ? "fail-closed-manual-consent"
-            : String(params.wirePolicy).trim();
         if (
-          rail !== "deferred-usdc-escrow-intent" ||
-          wirePolicy !== "fail-closed-manual-consent"
+          typeof params.settlementRail !== "string" ||
+          params.settlementRail !== "deferred-usdc-escrow-intent" ||
+          typeof params.wirePolicy !== "string" ||
+          params.wirePolicy !== "fail-closed-manual-consent"
         ) {
           return {
             valid: false,
             reason:
-              "LIVE_PAYMENT_WIRE_CLOSED: 自動決済および未承認レールは AWAI-3244/3246 により禁止されています。deferred-usdc-escrow-intent + fail-closed-manual-consent の完全一致のみ許可されます。",
+              "LIVE_PAYMENT_WIRE_CLOSED: 自動決済および未承認レールは AWAI-3244/3246 により禁止されています。settlementRail='deferred-usdc-escrow-intent' と wirePolicy='fail-closed-manual-consent' の明示的な文字列完全一致（欠落・null・前後空白・非文字列は拒否）のみ許可されます。",
           };
         }
         return validateKagitabaRef(params.escrowWalletRef);

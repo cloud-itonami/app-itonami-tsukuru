@@ -641,7 +641,7 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
   });
 
   it("7. blocks plaintext private keys, invalid Kagitaba refs, and auto-pay wires in deferred payment intent", async () => {
-    const { client } = makeBundle();
+    const { client, engine } = makeBundle();
     const dynamicPem = ["-----BEGIN ", "PRIVATE KEY-----\nMII..."].join("");
 
     const pemAttempt = await client(manageTradeAssurance).applyAction(
@@ -710,6 +710,210 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
     expect(badPolicy.submissionCriteria[0]?.configuredFailureMessage).toMatch(
       /LIVE_PAYMENT_WIRE_CLOSED/,
     );
+
+    const initialAssuranceCount = engine.getSnapshot().TsukuruTradeAssurance.length;
+    const validateViaClient = client(manageTradeAssurance).applyAction as unknown as (
+      params: Record<string, unknown>,
+      opts?: { $validateOnly?: boolean },
+    ) => Promise<{
+      result?: string;
+      submissionCriteria?: Array<{ configuredFailureMessage?: string }>;
+    }>;
+
+    const exactMatchCases: Array<{
+      label: string;
+      params: Record<string, unknown>;
+      testViaClient: boolean;
+    }> = [
+      {
+        label: "missing both fields",
+        params: {
+          orderId: "po:edge-2609-batch01",
+          escrowWalletRef: "kagitaba://buyer-self-vault/payment-intent-01",
+        },
+        testViaClient: true,
+      },
+      {
+        label: "missing settlementRail",
+        params: {
+          orderId: "po:edge-2609-batch01",
+          wirePolicy: "fail-closed-manual-consent",
+          escrowWalletRef: "kagitaba://buyer-self-vault/payment-intent-01",
+        },
+        testViaClient: true,
+      },
+      {
+        label: "missing wirePolicy",
+        params: {
+          orderId: "po:edge-2609-batch01",
+          settlementRail: "deferred-usdc-escrow-intent",
+          escrowWalletRef: "kagitaba://buyer-self-vault/payment-intent-01",
+        },
+        testViaClient: true,
+      },
+      {
+        label: "null settlementRail",
+        params: {
+          orderId: "po:edge-2609-batch01",
+          settlementRail: null,
+          wirePolicy: "fail-closed-manual-consent",
+          escrowWalletRef: "kagitaba://buyer-self-vault/payment-intent-01",
+        },
+        testViaClient: true,
+      },
+      {
+        label: "null wirePolicy",
+        params: {
+          orderId: "po:edge-2609-batch01",
+          settlementRail: "deferred-usdc-escrow-intent",
+          wirePolicy: null,
+          escrowWalletRef: "kagitaba://buyer-self-vault/payment-intent-01",
+        },
+        testViaClient: true,
+      },
+      {
+        label: "leading space settlementRail",
+        params: {
+          orderId: "po:edge-2609-batch01",
+          settlementRail: " deferred-usdc-escrow-intent",
+          wirePolicy: "fail-closed-manual-consent",
+          escrowWalletRef: "kagitaba://buyer-self-vault/payment-intent-01",
+        },
+        testViaClient: true,
+      },
+      {
+        label: "trailing space settlementRail",
+        params: {
+          orderId: "po:edge-2609-batch01",
+          settlementRail: "deferred-usdc-escrow-intent ",
+          wirePolicy: "fail-closed-manual-consent",
+          escrowWalletRef: "kagitaba://buyer-self-vault/payment-intent-01",
+        },
+        testViaClient: true,
+      },
+      {
+        label: "leading space wirePolicy",
+        params: {
+          orderId: "po:edge-2609-batch01",
+          settlementRail: "deferred-usdc-escrow-intent",
+          wirePolicy: " fail-closed-manual-consent",
+          escrowWalletRef: "kagitaba://buyer-self-vault/payment-intent-01",
+        },
+        testViaClient: true,
+      },
+      {
+        label: "trailing space wirePolicy",
+        params: {
+          orderId: "po:edge-2609-batch01",
+          settlementRail: "deferred-usdc-escrow-intent",
+          wirePolicy: "fail-closed-manual-consent ",
+          escrowWalletRef: "kagitaba://buyer-self-vault/payment-intent-01",
+        },
+        testViaClient: true,
+      },
+      {
+        label: "array settlementRail",
+        params: {
+          orderId: "po:edge-2609-batch01",
+          settlementRail: ["deferred-usdc-escrow-intent"],
+          wirePolicy: "fail-closed-manual-consent",
+          escrowWalletRef: "kagitaba://buyer-self-vault/payment-intent-01",
+        },
+        testViaClient: false,
+      },
+      {
+        label: "coercible toString object settlementRail",
+        params: {
+          orderId: "po:edge-2609-batch01",
+          settlementRail: { toString: () => "deferred-usdc-escrow-intent" },
+          wirePolicy: "fail-closed-manual-consent",
+          escrowWalletRef: "kagitaba://buyer-self-vault/payment-intent-01",
+        },
+        testViaClient: false,
+      },
+      {
+        label: "numeric settlementRail",
+        params: {
+          orderId: "po:edge-2609-batch01",
+          settlementRail: 123,
+          wirePolicy: "fail-closed-manual-consent",
+          escrowWalletRef: "kagitaba://buyer-self-vault/payment-intent-01",
+        },
+        testViaClient: false,
+      },
+      {
+        label: "boolean settlementRail",
+        params: {
+          orderId: "po:edge-2609-batch01",
+          settlementRail: true,
+          wirePolicy: "fail-closed-manual-consent",
+          escrowWalletRef: "kagitaba://buyer-self-vault/payment-intent-01",
+        },
+        testViaClient: false,
+      },
+      {
+        label: "array wirePolicy",
+        params: {
+          orderId: "po:edge-2609-batch01",
+          settlementRail: "deferred-usdc-escrow-intent",
+          wirePolicy: ["fail-closed-manual-consent"],
+          escrowWalletRef: "kagitaba://buyer-self-vault/payment-intent-01",
+        },
+        testViaClient: false,
+      },
+      {
+        label: "numeric wirePolicy",
+        params: {
+          orderId: "po:edge-2609-batch01",
+          settlementRail: "deferred-usdc-escrow-intent",
+          wirePolicy: 1,
+          escrowWalletRef: "kagitaba://buyer-self-vault/payment-intent-01",
+        },
+        testViaClient: false,
+      },
+      {
+        label: "boolean wirePolicy",
+        params: {
+          orderId: "po:edge-2609-batch01",
+          settlementRail: "deferred-usdc-escrow-intent",
+          wirePolicy: false,
+          escrowWalletRef: "kagitaba://buyer-self-vault/payment-intent-01",
+        },
+        testViaClient: false,
+      },
+    ];
+
+    for (const tc of exactMatchCases) {
+      if (tc.testViaClient) {
+        const clientRes = await validateViaClient(tc.params, { $validateOnly: true });
+        expect(clientRes.result, tc.label).toBe("INVALID");
+        expect(
+          clientRes.submissionCriteria?.[0]?.configuredFailureMessage,
+          tc.label,
+        ).toMatch(/LIVE_PAYMENT_WIRE_CLOSED/);
+      }
+      for (const mode of ["VALIDATE_ONLY", "VALIDATE_AND_EXECUTE"] as const) {
+        const rawRes = await engine.handleRequest(
+          "POST",
+          "/api/v2/ontologies/ri.ontology.yataverse.ontology.tsukuru/actions/manage-trade-assurance/apply",
+          { options: { mode }, parameters: tc.params },
+          DEFAULT_HUMAN_PRINCIPAL,
+        );
+        expect(rawRes.status, `${tc.label} (${mode})`).toBe(200);
+        const body = rawRes.body as {
+          validation?: {
+            result?: string;
+            submissionCriteria?: Array<{ configuredFailureMessage?: string }>;
+          };
+        };
+        expect(body.validation?.result, `${tc.label} (${mode})`).toBe("INVALID");
+        expect(
+          body.validation?.submissionCriteria?.[0]?.configuredFailureMessage,
+          `${tc.label} (${mode})`,
+        ).toMatch(/LIVE_PAYMENT_WIRE_CLOSED/);
+      }
+    }
+    expect(engine.getSnapshot().TsukuruTradeAssurance.length).toBe(initialAssuranceCount);
   });
 
   it("8. fails closed on yataverse-loopback mutations when loopback or live trade wire is unavailable", async () => {

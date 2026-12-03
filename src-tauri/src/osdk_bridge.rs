@@ -768,6 +768,50 @@ mod tests {
             "LIVE_PAYMENT_WIRE_CLOSED"
         );
 
+        for invalid_params in [
+            json!({
+                "orderId": "po:edge-2609-batch01",
+                "escrowWalletRef": "kagitaba://buyer-self-vault/payment-intent-01"
+            }),
+            json!({
+                "orderId": "po:edge-2609-batch01",
+                "settlementRail": null,
+                "wirePolicy": null,
+                "escrowWalletRef": "kagitaba://buyer-self-vault/payment-intent-01"
+            }),
+            json!({
+                "orderId": "po:edge-2609-batch01",
+                "settlementRail": " deferred-usdc-escrow-intent ",
+                "wirePolicy": " fail-closed-manual-consent ",
+                "escrowWalletRef": "kagitaba://buyer-self-vault/payment-intent-01"
+            }),
+            json!({
+                "orderId": "po:edge-2609-batch01",
+                "settlementRail": ["deferred-usdc-escrow-intent"],
+                "wirePolicy": 123,
+                "escrowWalletRef": "kagitaba://buyer-self-vault/payment-intent-01"
+            }),
+        ] {
+            let blocked = bridge_down.forward_or_fallback(
+                &OsdkProxyRequest {
+                    method: "POST".to_string(),
+                    path: "/api/v2/ontologies/ri.test/actions/manage-trade-assurance/apply"
+                        .to_string(),
+                    body: Some(json!({
+                        "options": { "mode": "VALIDATE_AND_EXECUTE" },
+                        "parameters": invalid_params
+                    })),
+                    expected_route: None,
+                    actor_kind: Some("human".to_string()),
+                    actor_id: Some("did:web:awai.network".to_string()),
+                    bot_profile_id: None,
+                },
+                &store,
+            );
+            assert_eq!(blocked.status, 403);
+            assert_eq!(blocked.body["errorCode"], "LIVE_PAYMENT_WIRE_CLOSED");
+        }
+
         let write_resp = bridge_down.forward_or_fallback(
             &OsdkProxyRequest {
                 method: "POST".to_string(),

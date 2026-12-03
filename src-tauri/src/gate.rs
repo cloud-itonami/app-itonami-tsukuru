@@ -241,17 +241,13 @@ pub fn validate_trade_assurance_wire(
     settlement_rail: Option<&str>,
     wire_policy: Option<&str>,
 ) -> Result<(), GateViolation> {
-    let rail = settlement_rail
-        .unwrap_or("deferred-usdc-escrow-intent")
-        .trim();
-    let policy = wire_policy.unwrap_or("fail-closed-manual-consent").trim();
-    if rail != "deferred-usdc-escrow-intent" || policy != "fail-closed-manual-consent" {
-        return Err(GateViolation::new(
+    match (settlement_rail, wire_policy) {
+        (Some("deferred-usdc-escrow-intent"), Some("fail-closed-manual-consent")) => Ok(()),
+        _ => Err(GateViolation::new(
             "LIVE_PAYMENT_WIRE_CLOSED",
-            "LIVE_PAYMENT_WIRE_CLOSED: only exact deferred-usdc-escrow-intent + fail-closed-manual-consent is permitted (AWAI-3244/3246).",
-        ));
+            "LIVE_PAYMENT_WIRE_CLOSED: explicit exact string match settlementRail='deferred-usdc-escrow-intent' and wirePolicy='fail-closed-manual-consent' is required (missing, null, surrounding whitespace, and non-strings are rejected; AWAI-3244/3246).",
+        )),
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -343,33 +339,25 @@ mod tests {
             )
             .is_ok()
         );
-        assert!(validate_trade_assurance_wire(None, None).is_ok());
-        assert_eq!(
-            validate_trade_assurance_wire(Some("auto-pay"), Some("fail-closed-manual-consent"))
-                .unwrap_err()
-                .code,
-            "LIVE_PAYMENT_WIRE_CLOSED"
-        );
-        assert_eq!(
-            validate_trade_assurance_wire(Some("base-direct-pay"), Some("fail-closed-manual-consent"))
-                .unwrap_err()
-                .code,
-            "LIVE_PAYMENT_WIRE_CLOSED"
-        );
-        assert_eq!(
-            validate_trade_assurance_wire(Some(""), Some("fail-closed-manual-consent"))
-                .unwrap_err()
-                .code,
-            "LIVE_PAYMENT_WIRE_CLOSED"
-        );
-        assert_eq!(
-            validate_trade_assurance_wire(
-                Some("deferred-usdc-escrow-intent"),
-                Some("auto-release")
-            )
-            .unwrap_err()
-            .code,
-            "LIVE_PAYMENT_WIRE_CLOSED"
-        );
+        for (bad_rail, bad_policy) in [
+            (None, None),
+            (None, Some("fail-closed-manual-consent")),
+            (Some("deferred-usdc-escrow-intent"), None),
+            (Some(" deferred-usdc-escrow-intent"), Some("fail-closed-manual-consent")),
+            (Some("deferred-usdc-escrow-intent "), Some("fail-closed-manual-consent")),
+            (Some("deferred-usdc-escrow-intent"), Some(" fail-closed-manual-consent")),
+            (Some("deferred-usdc-escrow-intent"), Some("fail-closed-manual-consent ")),
+            (Some("auto-pay"), Some("fail-closed-manual-consent")),
+            (Some("base-direct-pay"), Some("fail-closed-manual-consent")),
+            (Some(""), Some("fail-closed-manual-consent")),
+            (Some("deferred-usdc-escrow-intent"), Some("auto-release")),
+        ] {
+            assert_eq!(
+                validate_trade_assurance_wire(bad_rail, bad_policy)
+                    .unwrap_err()
+                    .code,
+                "LIVE_PAYMENT_WIRE_CLOSED"
+            );
+        }
     }
 }
