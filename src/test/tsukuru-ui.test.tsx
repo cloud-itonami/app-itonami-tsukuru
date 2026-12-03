@@ -127,4 +127,80 @@ describe("Tsukuru Alibaba-Equivalent UI + OSDK Action Confirmation Workflows", (
       expect(screen.getByRole("alert")).toHaveTextContent(/INVALID_KAGITABA_REF/);
     });
   });
+
+  it("links ARIA tab/tabpanel IDs and supports ArrowRight, ArrowLeft, Home, End keyboard navigation", async () => {
+    renderTsukuru();
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("tab", { name: "カタログ・サプライヤー検索" }),
+      ).toHaveAttribute("aria-selected", "true");
+    });
+
+    const tabCatalog = screen.getByRole("tab", {
+      name: "カタログ・サプライヤー検索",
+    });
+    const tabRfq = screen.getByRole("tab", { name: "RFQ・見積比較" });
+    const tabOntology = screen.getByRole("tab", {
+      name: "OSDK オントロジー・監査",
+    });
+
+    expect(tabCatalog).toHaveAttribute("id", "tsukuru-tab-catalog-suppliers");
+    expect(tabCatalog).toHaveAttribute(
+      "aria-controls",
+      "tsukuru-panel-catalog-suppliers",
+    );
+    expect(tabCatalog).toHaveAttribute("tabindex", "0");
+    expect(tabRfq).toHaveAttribute("tabindex", "-1");
+
+    const initialPanel = screen.getByRole("tabpanel");
+    expect(initialPanel).toHaveAttribute(
+      "id",
+      "tsukuru-panel-catalog-suppliers",
+    );
+    expect(initialPanel).toHaveAttribute(
+      "aria-labelledby",
+      "tsukuru-tab-catalog-suppliers",
+    );
+    expect(initialPanel).toHaveAttribute("tabindex", "0");
+
+    tabCatalog.focus();
+    fireEvent.keyDown(tabCatalog, { key: "ArrowRight" });
+    expect(tabRfq).toHaveAttribute("aria-selected", "true");
+    expect(tabRfq).toHaveAttribute("tabindex", "0");
+    expect(tabCatalog).toHaveAttribute("tabindex", "-1");
+    expect(document.activeElement).toBe(tabRfq);
+    expect(screen.getByRole("tabpanel")).toHaveAttribute(
+      "id",
+      "tsukuru-panel-rfq-quotes",
+    );
+    expect(screen.getByRole("tabpanel")).toHaveAttribute(
+      "aria-labelledby",
+      "tsukuru-tab-rfq-quotes",
+    );
+
+    fireEvent.keyDown(tabRfq, { key: "End" });
+    expect(tabOntology).toHaveAttribute("aria-selected", "true");
+    expect(document.activeElement).toBe(tabOntology);
+    expect(screen.getByRole("tabpanel")).toHaveAttribute(
+      "id",
+      "tsukuru-panel-ontology-audit",
+    );
+
+    fireEvent.keyDown(tabOntology, { key: "ArrowRight" });
+    expect(tabCatalog).toHaveAttribute("aria-selected", "true");
+    expect(document.activeElement).toBe(tabCatalog);
+
+    fireEvent.keyDown(tabCatalog, { key: "ArrowLeft" });
+    expect(tabOntology).toHaveAttribute("aria-selected", "true");
+    expect(document.activeElement).toBe(tabOntology);
+
+    fireEvent.keyDown(tabOntology, { key: "Home" });
+    expect(tabCatalog).toHaveAttribute("aria-selected", "true");
+    expect(document.activeElement).toBe(tabCatalog);
+    expect(screen.getByRole("tabpanel")).toHaveAttribute(
+      "id",
+      "tsukuru-panel-catalog-suppliers",
+    );
+  });
 });

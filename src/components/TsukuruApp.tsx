@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  type KeyboardEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useOsdkTheme } from "@osdk/react-components/experimental/theme";
 import {
   TsukuruAuditRecord,
@@ -285,6 +292,31 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
     ["ontology-audit", "OSDK オントロジー・監査"],
   ];
 
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  const handleTabKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) => {
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight") {
+      nextIndex = (index + 1) % tabs.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex = (index - 1 + tabs.length) % tabs.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = tabs.length - 1;
+    }
+    if (nextIndex === null) {
+      return;
+    }
+    event.preventDefault();
+    const [nextKey] = tabs[nextIndex];
+    setTab(nextKey);
+    tabRefs.current[nextKey]?.focus();
+  };
+
   return (
     <div className="tsukuru-shell">
       <header className="tsukuru-header">
@@ -320,14 +352,21 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
       </header>
 
       <nav className="tsukuru-nav" role="tablist" aria-label="Tsukuru 機能セクション">
-        {tabs.map(([key, label]) => (
+        {tabs.map(([key, label], index) => (
           <button
             key={key}
+            ref={(el) => {
+              tabRefs.current[key] = el;
+            }}
+            id={`tsukuru-tab-${key}`}
             type="button"
             role="tab"
             aria-selected={tab === key}
+            aria-controls={`tsukuru-panel-${key}`}
+            tabIndex={tab === key ? 0 : -1}
             className={tab === key ? "tsukuru-btn tsukuru-btn--active" : "tsukuru-btn"}
             onClick={() => setTab(key)}
+            onKeyDown={(event) => handleTabKeyDown(event, index)}
           >
             {label}
           </button>
@@ -381,7 +420,7 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
       ) : (
         <>
           {tab === "catalog-suppliers" && (
-            <div role="tabpanel" className="tsukuru-stack" aria-label="カタログ・サプライヤー検索">
+            <div role="tabpanel" id="tsukuru-panel-catalog-suppliers" aria-labelledby="tsukuru-tab-catalog-suppliers" tabIndex={0} className="tsukuru-stack" aria-label="カタログ・サプライヤー検索">
               <section className="tsukuru-card">
                 <h2>Alibaba 相当 卸売カタログ検索・MOQ / 価格ティア</h2>
                 <div className="tsukuru-action-row">
@@ -566,7 +605,7 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
           )}
 
           {tab === "rfq-quotes" && (
-            <div role="tabpanel" className="tsukuru-stack" aria-label="RFQ・見積比較">
+            <div role="tabpanel" id="tsukuru-panel-rfq-quotes" aria-labelledby="tsukuru-tab-rfq-quotes" tabIndex={0} className="tsukuru-stack" aria-label="RFQ・見積比較">
               <section className="tsukuru-card">
                 <h2>新規 B2B 引き合い (RFQ) 作成 (itonami.tsukuru.rfq.v1)</h2>
                 <div className="tsukuru-action-row">
@@ -939,7 +978,7 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
           )}
 
           {tab === "orders-qc" && (
-            <div role="tabpanel" className="tsukuru-stack" aria-label="サンプル・発注・QC 検品">
+            <div role="tabpanel" id="tsukuru-panel-orders-qc" aria-labelledby="tsukuru-tab-orders-qc" tabIndex={0} className="tsukuru-stack" aria-label="サンプル・発注・QC 検品">
               <section className="tsukuru-card">
                 <h2>製造発注 (PO)・工程進捗モニタリング</h2>
                 <div className="tsukuru-table-wrap">
@@ -1107,7 +1146,7 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
           )}
 
           {tab === "logistics-assurance" && (
-            <div role="tabpanel" className="tsukuru-stack" aria-label="越境物流・Trade Assurance">
+            <div role="tabpanel" id="tsukuru-panel-logistics-assurance" aria-labelledby="tsukuru-tab-logistics-assurance" tabIndex={0} className="tsukuru-stack" aria-label="越境物流・Trade Assurance">
               <section className="tsukuru-card">
                 <h2>越境物流・通関トラッキング (TsukuruShipment)</h2>
                 <div className="tsukuru-table-wrap">
@@ -1271,7 +1310,7 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
           )}
 
           {tab === "alibaba-governance" && (
-            <div role="tabpanel" className="tsukuru-stack" aria-label="Alibaba 比較・ISIC 4610 統制">
+            <div role="tabpanel" id="tsukuru-panel-alibaba-governance" aria-labelledby="tsukuru-tab-alibaba-governance" tabIndex={0} className="tsukuru-stack" aria-label="Alibaba 比較・ISIC 4610 統制">
               <section className="tsukuru-card">
                 <h2>Alibaba.com との 8 領域機能比較</h2>
                 <div className="tsukuru-table-wrap">
@@ -1322,7 +1361,7 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
           )}
 
           {tab === "ontology-audit" && (
-            <div role="tabpanel" className="tsukuru-stack" aria-label="OSDK オントロジー・監査">
+            <div role="tabpanel" id="tsukuru-panel-ontology-audit" aria-labelledby="tsukuru-tab-ontology-audit" tabIndex={0} className="tsukuru-stack" aria-label="OSDK オントロジー・監査">
               <section className="tsukuru-card">
                 <h2>Palantir OSDK スキーマ構成 (13 Objects / 15 Links / 19 Actions)</h2>
                 <p className="tsukuru-muted">
