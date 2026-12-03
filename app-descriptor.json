@@ -1,0 +1,35 @@
+{
+  "schema": "kotoba.app.client-runtime.v1",
+  "appId": "tsukuru",
+  "repository": "cloud-itonami/app-itonami-tsukuru",
+  "runtimeProfile": "restricted-wasm-v1",
+  "ontologyRid": "ri.ontology.yataverse.ontology.tsukuru",
+  "botProfileId": "bot-profile:cloud-itonami-isic-4610",
+  "governor": "commission-broker-governor",
+  "local-state": {
+    "adapter": "tauri-json-store",
+    "schema": "itonami.tsukuru.local.v1",
+    "version": 1
+  },
+  "operations": [
+    {
+      "id": "yataverse.osdk.loopback",
+      "endpoint": "http://127.0.0.1:8788",
+      "consent": "loopback-session",
+      "dataCategories": ["b2b-rfq", "catalog", "audit"]
+    },
+    {
+      "id": "tsukuru.supplier.rfq-dispatch",
+      "consent": "per-operation-explicit",
+      "defaultWire": "fail-closed",
+      "dataCategories": ["rfq-spec", "design-artifact-hash"]
+    },
+    {
+      "id": "tsukuru.trade-assurance.escrow-intent",
+      "consent": "per-operation-explicit",
+      "defaultWire": "fail-closed",
+      "dataCategories": ["purchase-order", "settlement-intent"],
+      "note": "Payment execution is not performed automatically by the app or bot (AWAI-3244/AWAI-3246)."
+    }
+  ]
+}
