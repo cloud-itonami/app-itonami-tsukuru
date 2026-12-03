@@ -1,0 +1,1393 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useOsdkTheme } from "@osdk/react-components/experimental/theme";
+import {
+  TsukuruAuditRecord,
+  TsukuruBotDraft,
+  TsukuruCatalogListing,
+  TsukuruDesignArtifact,
+  TsukuruFactoryFacility,
+  TsukuruPurchaseOrder,
+  TsukuruQualityInspection,
+  TsukuruRfqInquiry,
+  TsukuruSampleRequest,
+  TsukuruShipment,
+  TsukuruSupplier,
+  TsukuruSupplierQuote,
+  TsukuruTradeAssurance,
+  attachDesignArtifact,
+  awardSupplierQuote,
+  createBotDraft,
+  createRfqInquiry,
+  manageTradeAssurance,
+  placePurchaseOrder,
+  publishRfqInquiry,
+  recordQualityInspection,
+  requestProductSample,
+  updateProductionProgress,
+  upsertShipment,
+} from "@itonami/tsukuru-sdk";
+import type { TsukuruSupplierQuoteRow } from "../../ontology/seed";
+import {
+  ALIBABA_COMPARISON_MATRIX,
+  computeBoundApprovalDigest,
+  formatMicrosCurrency,
+  rankValidQuotes,
+} from "../lib/semantic-ui-bridge";
+import type { TsukuruClientBundle, TsukuruRouteState } from "../lib/tsukuru-osdk-client";
+import {
+  TsukuruActionConfirmDialog,
+  type TsukuruValidationPreview,
+} from "./TsukuruActionConfirmDialog";
+
+type TabKey =
+  | "catalog-suppliers"
+  | "rfq-quotes"
+  | "orders-qc"
+  | "logistics-assurance"
+  | "alibaba-governance"
+  | "ontology-audit";
+
+type Row = Record<string, unknown>;
+
+interface TsukuruViewState {
+  suppliers: Row[];
+  facilities: Row[];
+  listings: Row[];
+  rfqs: Row[];
+  artifacts: Row[];
+  quotes: Row[];
+  samples: Row[];
+  orders: Row[];
+  inspections: Row[];
+  shipments: Row[];
+  assurances: Row[];
+  botDrafts: Row[];
+  audits: Row[];
+}
+
+const EMPTY_STATE: TsukuruViewState = {
+  suppliers: [],
+  facilities: [],
+  listings: [],
+  rfqs: [],
+  artifacts: [],
+  quotes: [],
+  samples: [],
+  orders: [],
+  inspections: [],
+  shipments: [],
+  assurances: [],
+  botDrafts: [],
+  audits: [],
+};
+
+function statusBadgeClass(status: string): string {
+  const s = status.toLowerCase();
+  if (
+    [
+      "active",
+      "audited-gold",
+      "verified-pro",
+      "verified",
+      "clear",
+      "passed",
+      "pass",
+      "open",
+      "ordered",
+      "evaluated-pass",
+      "export-cleared",
+      "delivered",
+      "allow",
+      "allow-draft-only",
+    ].includes(s)
+  ) {
+    return "tsukuru-badge tsukuru-badge--ok";
+  }
+  if (
+    [
+      "draft",
+      "draft-only",
+      "awarded",
+      "requested",
+      "in-transit",
+      "pre-shipment-qc",
+      "material-procurement",
+      "intent-recorded-fail-closed",
+      "conditional-pass",
+      "submitted",
+    ].includes(s)
+  ) {
+    return "tsukuru-badge tsukuru-badge--warn";
+  }
+  return "tsukuru-badge tsukuru-badge--danger";
+}
+
+function extractValidationPreview(
+  res: unknown,
+  previewLines: string[],
+): TsukuruValidationPreview {
+  const payload = res as {
+    result?: string;
+    submissionCriteria?: Array<{ configuredFailureMessage?: string }>;
+    validation?: {
+      result?: string;
+      submissionCriteria?: Array<{ configuredFailureMessage?: string }>;
+    };
+  };
+  const v = payload?.validation ?? payload;
+  if (v && v.result !== "VALID") {
+    const reason =
+      v.submissionCriteria?.find((c) => c.configuredFailureMessage)?.configuredFailureMessage ??
+      "OSDK VALIDATE_ONLY で拒否されました。";
+    return { valid: false, reason };
+  }
+  return { valid: true, previewLines };
+}
+
+export interface TsukuruAppProps {
+  bundle: TsukuruClientBundle;
+}
+
+export function TsukuruApp({ bundle }: TsukuruAppProps) {
+  const { resolvedTheme, setTheme } = useOsdkTheme();
+  const [tab, setTab] = useState<TabKey>("catalog-suppliers");
+  const [data, setData] = useState<TsukuruViewState>(EMPTY_STATE);
+  const [routeState, setRouteState] = useState<TsukuruRouteState>(bundle.getRouteState());
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  // Catalog search & filter state
+  const [catalogSearch, setCatalogSearch] = useState("");
+  const [fulfillmentFilter, setFulfillmentFilter] = useState("all");
+  const [incotermFilter, setIncotermFilter] = useState("all");
+
+  // RFQ creation / artifact attach state
+  const [newRfqMode, setNewRfqMode] = useState("mto");
+  const [newRfqQty, setNewRfqQty] = useState("1000");
+  const [artifactSha256, setArtifactSha256] = useState(
+    "111122223333444455556666777788889999aaaabbbbccccddddeeeeffff0000",
+  );
+
+  // Audit filter
+  const [auditActionFilter, setAuditActionFilter] = useState("all");
+
+  const refreshAll = useCallback(async () => {
+    setLoadError(null);
+    try {
+      const [
+        suppliers,
+        facilities,
+        listings,
+        rfqs,
+        artifacts,
+        quotes,
+        samples,
+        orders,
+        inspections,
+        shipments,
+        assurances,
+        botDrafts,
+        audits,
+      ] = await Promise.all([
+        bundle.client(TsukuruSupplier).fetchPage({ $pageSize: 50 }),
+        bundle.client(TsukuruFactoryFacility).fetchPage({ $pageSize: 50 }),
+        bundle.client(TsukuruCatalogListing).fetchPage({ $pageSize: 50 }),
+        bundle.client(TsukuruRfqInquiry).fetchPage({ $pageSize: 50 }),
+        bundle.client(TsukuruDesignArtifact).fetchPage({ $pageSize: 50 }),
+        bundle.client(TsukuruSupplierQuote).fetchPage({ $pageSize: 50 }),
+        bundle.client(TsukuruSampleRequest).fetchPage({ $pageSize: 50 }),
+        bundle.client(TsukuruPurchaseOrder).fetchPage({ $pageSize: 50 }),
+        bundle.client(TsukuruQualityInspection).fetchPage({ $pageSize: 50 }),
+        bundle.client(TsukuruShipment).fetchPage({ $pageSize: 50 }),
+        bundle.client(TsukuruTradeAssurance).fetchPage({ $pageSize: 50 }),
+        bundle.client(TsukuruBotDraft).fetchPage({ $pageSize: 50 }),
+        bundle.client(TsukuruAuditRecord).fetchPage({ $pageSize: 50 }),
+      ]);
+      setData({
+        suppliers: suppliers.data as unknown as Row[],
+        facilities: facilities.data as unknown as Row[],
+        listings: listings.data as unknown as Row[],
+        rfqs: rfqs.data as unknown as Row[],
+        artifacts: artifacts.data as unknown as Row[],
+        quotes: quotes.data as unknown as Row[],
+        samples: samples.data as unknown as Row[],
+        orders: orders.data as unknown as Row[],
+        inspections: inspections.data as unknown as Row[],
+        shipments: shipments.data as unknown as Row[],
+        assurances: assurances.data as unknown as Row[],
+        botDrafts: botDrafts.data as unknown as Row[],
+        audits: audits.data as unknown as Row[],
+      });
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [bundle]);
+
+  useEffect(() => {
+    void refreshAll();
+    const unsubEngine = bundle.engine.subscribe(() => {
+      void refreshAll();
+    });
+    const unsubRoute = bundle.subscribeRoute(() => {
+      setRouteState(bundle.getRouteState());
+    });
+    return () => {
+      unsubEngine();
+      unsubRoute();
+    };
+  }, [bundle, refreshAll]);
+
+  const filteredListings = useMemo(() => {
+    const q = catalogSearch.trim().toLowerCase();
+    return data.listings.filter((item) => {
+      const modes = String(item.fulfillmentModesCsv ?? "").split(",");
+      if (fulfillmentFilter !== "all" && !modes.includes(fulfillmentFilter)) {
+        return false;
+      }
+      if (incotermFilter !== "all" && String(item.incoterm) !== incotermFilter) {
+        return false;
+      }
+      if (!q) return true;
+      const haystack = `${String(item.title)} ${String(item.category)} ${String(item.hsCode)}`.toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [data.listings, catalogSearch, fulfillmentFilter, incotermFilter]);
+
+  const openRfq = data.rfqs.find((r) => String(r.state) === "open") ?? data.rfqs[0];
+  const draftRfq = data.rfqs.find((r) => String(r.state) === "draft");
+  const awardedRfq = data.rfqs.find((r) => String(r.state) === "awarded");
+  const primaryListing = filteredListings[0] ?? data.listings[0];
+  const primaryOrder = data.orders[0];
+
+  const rankedOpenQuotes = useMemo(() => {
+    if (!openRfq) return [];
+    const rfqQuotes = data.quotes.filter(
+      (q) => String(q.rfqId) === String(openRfq.rfqId),
+    ) as unknown as TsukuruSupplierQuoteRow[];
+    return rankValidQuotes(rfqQuotes, Date.now());
+  }, [data.quotes, openRfq]);
+
+  const filteredAudits = useMemo(() => {
+    if (auditActionFilter === "all") return data.audits;
+    return data.audits.filter((a) => String(a.actionApiName) === auditActionFilter);
+  }, [data.audits, auditActionFilter]);
+
+  const isDark = resolvedTheme === "dark";
+
+  const tabs: Array<[TabKey, string]> = [
+    ["catalog-suppliers", "カタログ・サプライヤー検索"],
+    ["rfq-quotes", "RFQ・見積比較"],
+    ["orders-qc", "サンプル・発注・QC 検品"],
+    ["logistics-assurance", "越境物流・Trade Assurance"],
+    ["alibaba-governance", "Alibaba 比較・ISIC 4610 統制"],
+    ["ontology-audit", "OSDK オントロジー・監査"],
+  ];
+
+  return (
+    <div className="tsukuru-shell">
+      <header className="tsukuru-header">
+        <div className="tsukuru-brand">
+          <h1>Tsukuru — Alibaba 相当 B2B 調達・OEM/ODM プラットフォーム</h1>
+          <p>
+            Yataverse × Palantir OSDK (
+            <span className="tsukuru-mono">ri.ontology.yataverse.ontology.tsukuru</span>) · ISIC 4610
+            commission-broker-governor · Tauri v3
+          </p>
+        </div>
+        <div className="tsukuru-header-controls">
+          <span
+            className={
+              routeState.route === "yataverse-loopback"
+                ? "tsukuru-badge tsukuru-badge--ok"
+                : "tsukuru-badge tsukuru-badge--warn"
+            }
+          >
+            経路: {routeState.route}
+          </span>
+          <span className="tsukuru-badge tsukuru-badge--ok">
+            ISIC 4610: Draft-Only Bot / Human Approval
+          </span>
+          <button
+            type="button"
+            className="tsukuru-btn"
+            onClick={() => setTheme(isDark ? "light" : "dark")}
+          >
+            {isDark ? "ライトテーマへ切替" : "ダークテーマへ切替"}
+          </button>
+        </div>
+      </header>
+
+      <nav className="tsukuru-nav" role="tablist" aria-label="Tsukuru 機能セクション">
+        {tabs.map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={tab === key}
+            className={tab === key ? "tsukuru-btn tsukuru-btn--active" : "tsukuru-btn"}
+            onClick={() => setTab(key)}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+
+      {loadError && (
+        <div role="alert" className="tsukuru-alert">
+          OSDK 読み込みエラー: {loadError}
+        </div>
+      )}
+
+      <section className="tsukuru-kpi-grid" aria-label="B2B 取引サマリー">
+        <div className="tsukuru-card">
+          <div className="tsukuru-muted">認証サプライヤー / 工場</div>
+          <div className="tsukuru-kpi-value">
+            {data.suppliers.filter((s) => String(s.sanctionsStatus) === "clear").length} /{" "}
+            {data.facilities.length}
+          </div>
+          <div className="tsukuru-muted">
+            制裁遮断中 {data.suppliers.filter((s) => String(s.sanctionsStatus) === "blocked").length} 社
+          </div>
+        </div>
+        <div className="tsukuru-card">
+          <div className="tsukuru-muted">卸売カタログ / 引き合い RFQ</div>
+          <div className="tsukuru-kpi-value">
+            {data.listings.length} / {data.rfqs.length}
+          </div>
+          <div className="tsukuru-muted">応札見積 {data.quotes.length} 件</div>
+        </div>
+        <div className="tsukuru-card">
+          <div className="tsukuru-muted">発注 PO / QC 検品</div>
+          <div className="tsukuru-kpi-value">
+            {data.orders.length} / {data.inspections.length}
+          </div>
+          <div className="tsukuru-muted">サンプル進行 {data.samples.length} 件</div>
+        </div>
+        <div className="tsukuru-card">
+          <div className="tsukuru-muted">Trade Assurance / 監査証跡</div>
+          <div className="tsukuru-kpi-value">
+            {data.assurances.length} / {data.audits.length}
+          </div>
+          <div className="tsukuru-muted">自動決済 wire 閉鎖 (fail-closed)</div>
+        </div>
+      </section>
+
+      {loading ? (
+        <section className="tsukuru-card" role="status">
+          OSDK B2B データグラフを読み込み中...
+        </section>
+      ) : (
+        <>
+          {tab === "catalog-suppliers" && (
+            <div role="tabpanel" className="tsukuru-stack" aria-label="カタログ・サプライヤー検索">
+              <section className="tsukuru-card">
+                <h2>Alibaba 相当 卸売カタログ検索・MOQ / 価格ティア</h2>
+                <div className="tsukuru-action-row">
+                  <div className="tsukuru-field">
+                    <label htmlFor="tsukuru-catalog-search">製品名・カテゴリ・HS コード検索</label>
+                    <input
+                      id="tsukuru-catalog-search"
+                      className="tsukuru-input"
+                      type="text"
+                      value={catalogSearch}
+                      placeholder="例: MK-1, 761699, PCBA"
+                      onChange={(e) => setCatalogSearch(e.target.value)}
+                    />
+                  </div>
+                  <div className="tsukuru-field">
+                    <label htmlFor="tsukuru-fulfillment-filter">製造形態 (Fulfillment)</label>
+                    <select
+                      id="tsukuru-fulfillment-filter"
+                      className="tsukuru-input"
+                      value={fulfillmentFilter}
+                      onChange={(e) => setFulfillmentFilter(e.target.value)}
+                    >
+                      <option value="all">すべて (all)</option>
+                      <option value="cto">cto</option>
+                      <option value="mto">mto</option>
+                      <option value="bto">bto</option>
+                      <option value="stock">stock</option>
+                    </select>
+                  </div>
+                  <div className="tsukuru-field">
+                    <label htmlFor="tsukuru-incoterm-filter">Incoterm</label>
+                    <select
+                      id="tsukuru-incoterm-filter"
+                      className="tsukuru-input"
+                      value={incotermFilter}
+                      onChange={(e) => setIncotermFilter(e.target.value)}
+                    >
+                      <option value="all">すべて</option>
+                      <option value="FOB">FOB</option>
+                      <option value="CIF">CIF</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="tsukuru-table-wrap" style={{ marginTop: "0.75rem" }}>
+                  <table className="tsukuru-table">
+                    <thead>
+                      <tr>
+                        <th>SKU / カテゴリ</th>
+                        <th>HS / 形態</th>
+                        <th>MOQ・価格ティア</th>
+                        <th>リードタイム / サンプル</th>
+                        <th>Catalog CID</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredListings.map((item) => (
+                        <tr key={String(item.listingId)}>
+                          <td>
+                            <strong>{String(item.title)}</strong>
+                            <div className="tsukuru-muted">{String(item.category)}</div>
+                          </td>
+                          <td>
+                            <span className="tsukuru-mono">HS {String(item.hsCode)}</span>
+                            <div className="tsukuru-muted">
+                              {String(item.incoterm)} · {String(item.fulfillmentModesCsv)}
+                            </div>
+                          </td>
+                          <td>
+                            MOQ {String(item.moq)} {String(item.unit)}
+                            <div className="tsukuru-muted">
+                              T1(≤{String(item.tier1MaxQty)}):{" "}
+                              {formatMicrosCurrency(Number(item.tier1PriceMicros), String(item.currency))}
+                              {" / "}T3:{" "}
+                              {formatMicrosCurrency(Number(item.tier3PriceMicros), String(item.currency))}
+                            </div>
+                          </td>
+                          <td>
+                            {String(item.leadTimeDays)} 日
+                            <div className="tsukuru-muted">
+                              試作:{" "}
+                              {formatMicrosCurrency(
+                                Number(item.samplePriceMicros),
+                                String(item.currency),
+                              )}
+                            </div>
+                          </td>
+                          <td className="tsukuru-mono">{String(item.catalogCid)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {primaryListing && (
+                  <TsukuruActionConfirmDialog
+                    title={`サンプル手配依頼 (${String(primaryListing.title)})`}
+                    triggerLabel="選択先頭 SKU のサンプル依頼 (OSDK)"
+                    textLabel="希望数量 (pcs)"
+                    initialText="2"
+                    getCurrentRoute={() => bundle.getRouteState().route}
+                    runWithBoundRoute={bundle.runWithBoundRoute}
+                    buildParameters={(text) => ({
+                      sampleId: `smp:${Date.now()}`,
+                      rfqId: String(openRfq?.rfqId ?? ""),
+                      listingId: String(primaryListing.listingId),
+                      buyerId: "did:web:awai.network",
+                      supplierId: String(primaryListing.supplierId),
+                      quantity: Number(text),
+                      unitPriceMicros: Number(primaryListing.samplePriceMicros),
+                      currency: String(primaryListing.currency),
+                      shippingIncoterm: "DAP",
+                      state: "requested",
+                      trackingRef: "PENDING-DISPATCH",
+                      evaluationNotes: `${String(primaryListing.title)} サンプル依頼`,
+                      updatedAt: new Date().toISOString(),
+                    })}
+                    validateDryRun={async (params) => {
+                      const res = await bundle
+                        .client(requestProductSample)
+                        .applyAction(params, { $validateOnly: true });
+                      return extractValidationPreview(res, [
+                        `対象 SKU: ${String(primaryListing.title)}`,
+                        `サプライヤー: ${String(primaryListing.supplierId)}`,
+                        `数量: ${String(params.quantity)} pcs (${String(params.shippingIncoterm)})`,
+                      ]);
+                    }}
+                    applyAction={async (params) => {
+                      await bundle.client(requestProductSample).applyAction(params);
+                    }}
+                    onCommitted={() => void refreshAll()}
+                  />
+                )}
+              </section>
+
+              <section className="tsukuru-card">
+                <h2>サプライヤー信用台帳・工場拠点 (LEI / 制裁判定 / Yataverse CID)</h2>
+                <div className="tsukuru-table-wrap">
+                  <table className="tsukuru-table">
+                    <thead>
+                      <tr>
+                        <th>サプライヤー / DID</th>
+                        <th>認証ティア / 信頼度</th>
+                        <th>制裁・輸出管理</th>
+                        <th>認証規格 / 納期実績</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.suppliers.map((sup) => (
+                        <tr key={String(sup.supplierId)}>
+                          <td>
+                            <strong>{String(sup.legalName)}</strong>
+                            <div className="tsukuru-mono tsukuru-muted">{String(sup.did)}</div>
+                          </td>
+                          <td>
+                            <span className={statusBadgeClass(String(sup.verificationTier))}>
+                              {String(sup.verificationTier)}
+                            </span>
+                            <div className="tsukuru-muted">
+                              Trust {String(sup.trustScore)} · LEI {String(sup.leiCode)}
+                            </div>
+                          </td>
+                          <td>
+                            <span className={statusBadgeClass(String(sup.sanctionsStatus))}>
+                              {String(sup.sanctionsStatus)}
+                            </span>
+                            <div className="tsukuru-muted">{String(sup.exportControlTier)}</div>
+                          </td>
+                          <td>
+                            {String(sup.certificationsCsv) || "—"}
+                            <div className="tsukuru-muted">
+                              On-time {String(sup.onTimeDeliveryPct)}% · 創業 {String(sup.yearsActive)} 年
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </div>
+          )}
+
+          {tab === "rfq-quotes" && (
+            <div role="tabpanel" className="tsukuru-stack" aria-label="RFQ・見積比較">
+              <section className="tsukuru-card">
+                <h2>新規 B2B 引き合い (RFQ) 作成 (itonami.tsukuru.rfq.v1)</h2>
+                <div className="tsukuru-action-row">
+                  <div className="tsukuru-field">
+                    <label htmlFor="tsukuru-new-rfq-mode">製造形態</label>
+                    <select
+                      id="tsukuru-new-rfq-mode"
+                      className="tsukuru-input"
+                      value={newRfqMode}
+                      onChange={(e) => setNewRfqMode(e.target.value)}
+                    >
+                      <option value="mto">mto (受注設計)</option>
+                      <option value="bto">bto (受注組立)</option>
+                      <option value="cto">cto (仕様選択)</option>
+                      <option value="stock">stock (標準在庫)</option>
+                    </select>
+                  </div>
+                  <div className="tsukuru-field">
+                    <label htmlFor="tsukuru-new-rfq-qty">数量 (pcs)</label>
+                    <input
+                      id="tsukuru-new-rfq-qty"
+                      className="tsukuru-input"
+                      type="number"
+                      value={newRfqQty}
+                      onChange={(e) => setNewRfqQty(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <TsukuruActionConfirmDialog
+                  title="新規 RFQ 作成 (draft)"
+                  triggerLabel="RFQ 下書きを作成 (OSDK)"
+                  textLabel="引き合い案件タイトル"
+                  initialText="Alibaba 代替 CNC ヒートシンク筐体 OEM 引き合い"
+                  getCurrentRoute={() => bundle.getRouteState().route}
+                  runWithBoundRoute={bundle.runWithBoundRoute}
+                  buildParameters={(titleText) => ({
+                    rfqId: `rfq-${Date.now()}`,
+                    title: titleText,
+                    schemaVersion: "itonami.tsukuru.rfq.v1",
+                    buyerId: "did:web:awai.network",
+                    hsCode: "761699",
+                    quantity: Number(newRfqQty),
+                    unit: "pcs",
+                    currency: "USD",
+                    incoterm: "FOB",
+                    deliveryCountry: "JP",
+                    quoteDeadline: "2026-12-30T00:00:00.000Z",
+                    fulfillmentMode: newRfqMode,
+                    targetUnitPriceMicros: 20000000,
+                    certificationsRequiredCsv: "ISO-9001,RoHS",
+                    state: "draft",
+                    createdAt: new Date().toISOString(),
+                    updatedAt: new Date().toISOString(),
+                  })}
+                  validateDryRun={async (params) => {
+                    const res = await bundle
+                      .client(createRfqInquiry)
+                      .applyAction(params, { $validateOnly: true });
+                    return extractValidationPreview(res, [
+                      `案件: ${String(params.title)}`,
+                      `形態: ${String(params.fulfillmentMode)} · 数量: ${String(params.quantity)} pcs · FOB JP`,
+                    ]);
+                  }}
+                  applyAction={async (params) => {
+                    await bundle.client(createRfqInquiry).applyAction(params);
+                  }}
+                  onCommitted={() => void refreshAll()}
+                />
+              </section>
+
+              {draftRfq && (
+                <section className="tsukuru-card">
+                  <h2>下書き RFQ の CAD 図面添付・公開ゲート ({String(draftRfq.title)})</h2>
+                  <p className="tsukuru-muted">
+                    BTO/MTO/CTO は 64文字 hex SHA-256 付きの CAD/OpenUSD 図面添付なしで公開できません (fail-closed)。
+                  </p>
+                  <div className="tsukuru-action-row">
+                    <div className="tsukuru-field" style={{ minWidth: "320px" }}>
+                      <label htmlFor="tsukuru-artifact-sha">図面 SHA-256 (64 hex)</label>
+                      <input
+                        id="tsukuru-artifact-sha"
+                        className="tsukuru-input tsukuru-mono"
+                        type="text"
+                        value={artifactSha256}
+                        onChange={(e) => setArtifactSha256(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                  <div className="tsukuru-action-row">
+                    <TsukuruActionConfirmDialog
+                      title={`図面添付 (${String(draftRfq.rfqId)})`}
+                      triggerLabel="STEP 図面を添付 (OSDK)"
+                      textLabel="図面ファイル名"
+                      initialText="carrier-board-rev2.step"
+                      getCurrentRoute={() => bundle.getRouteState().route}
+                      runWithBoundRoute={bundle.runWithBoundRoute}
+                      buildParameters={(nameText) => ({
+                        artifactId: `art:${Date.now()}`,
+                        name: nameText,
+                        rfqId: String(draftRfq.rfqId),
+                        kind: "step",
+                        sha256: artifactSha256,
+                        yataverseCid: "bafybeidraftartifactstep001",
+                        sizeBytes: 524288,
+                        simStatus: "verified-hash",
+                        uploadedBy: "did:web:awai.network",
+                        createdAt: new Date().toISOString(),
+                      })}
+                      validateDryRun={async (params) => {
+                        const res = await bundle
+                          .client(attachDesignArtifact)
+                          .applyAction(params, { $validateOnly: true });
+                        return extractValidationPreview(res, [
+                          `対象 RFQ: ${String(draftRfq.rfqId)}`,
+                          `図面: ${String(params.name)} (SHA-256: ${String(params.sha256).slice(0, 16)}...)`,
+                        ]);
+                      }}
+                      applyAction={async (params) => {
+                        await bundle.client(attachDesignArtifact).applyAction(params);
+                      }}
+                      onCommitted={() => void refreshAll()}
+                    />
+
+                    <TsukuruActionConfirmDialog
+                      title={`RFQ 公開 (${String(draftRfq.rfqId)})`}
+                      triggerLabel="この RFQ を公開 (draft → open)"
+                      showTextInput={false}
+                      getCurrentRoute={() => bundle.getRouteState().route}
+                      runWithBoundRoute={bundle.runWithBoundRoute}
+                      buildParameters={() => ({
+                        objectToModifyParameter: String(draftRfq.rfqId),
+                        state: "open",
+                        updatedAt: new Date().toISOString(),
+                      })}
+                      validateDryRun={async (params) => {
+                        const res = await bundle
+                          .client(publishRfqInquiry)
+                          .applyAction(params, { $validateOnly: true });
+                        return extractValidationPreview(res, [
+                          `RFQ: ${String(draftRfq.rfqId)} (${String(draftRfq.fulfillmentMode)})`,
+                          "状態遷移: draft → open（人間確認必須）",
+                        ]);
+                      }}
+                      applyAction={async (params) => {
+                        await bundle.client(publishRfqInquiry).applyAction(params);
+                      }}
+                      onCommitted={() => void refreshAll()}
+                    />
+                  </div>
+                </section>
+              )}
+
+              {openRfq && (
+                <section className="tsukuru-card">
+                  <h2>公開中 RFQ・応札見積ランキング比較 ({String(openRfq.title)})</h2>
+                  <p className="tsukuru-muted">
+                    ISIC 4610 ルール: ランキング順位は助言であり、見積採択 (`award`) と発注確定 (`place-order`) は買い手人間の専権です。
+                  </p>
+                  <div className="tsukuru-table-wrap">
+                    <table className="tsukuru-table">
+                      <thead>
+                        <tr>
+                          <th>順位 / サプライヤー</th>
+                          <th>単価 / 総額</th>
+                          <th>MOQ / 納期</th>
+                          <th>金型費 / 備考</th>
+                          <th>採択 (人間専用)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rankedOpenQuotes.map((q, index) => (
+                          <tr key={q.quoteId}>
+                            <td>
+                              <strong>#{index + 1}</strong> ·{" "}
+                              <span className="tsukuru-mono">{q.supplierId}</span>
+                            </td>
+                            <td>
+                              {formatMicrosCurrency(q.unitPriceMicros, q.currency)}
+                              <div className="tsukuru-muted">
+                                総額 {formatMicrosCurrency(q.totalMicros, q.currency)}
+                              </div>
+                            </td>
+                            <td>
+                              MOQ {q.moq} / {q.leadTimeDays} 日
+                            </td>
+                            <td>
+                              {formatMicrosCurrency(q.toolingFeeMicros, q.currency)}
+                              <div className="tsukuru-muted">{q.notes}</div>
+                            </td>
+                            <td>
+                              <TsukuruActionConfirmDialog
+                                title={`見積採択 (${q.quoteId})`}
+                                triggerLabel="この見積を採択"
+                                showTextInput={false}
+                                getCurrentRoute={() => bundle.getRouteState().route}
+                                runWithBoundRoute={bundle.runWithBoundRoute}
+                                buildParameters={() => ({
+                                  objectToModifyParameter: String(openRfq.rfqId),
+                                  awardedQuoteId: q.quoteId,
+                                  awardedSupplierId: q.supplierId,
+                                  state: "awarded",
+                                  updatedAt: new Date().toISOString(),
+                                })}
+                                validateDryRun={async (params) => {
+                                  const res = await bundle
+                                    .client(awardSupplierQuote)
+                                    .applyAction(params, { $validateOnly: true });
+                                  return extractValidationPreview(res, [
+                                    `RFQ: ${String(openRfq.rfqId)}`,
+                                    `採択見積: ${q.quoteId} (${q.supplierId})`,
+                                    `総額: ${formatMicrosCurrency(q.totalMicros, q.currency)}`,
+                                  ]);
+                                }}
+                                applyAction={async (params) => {
+                                  await bundle.client(awardSupplierQuote).applyAction(params);
+                                }}
+                                onCommitted={() => void refreshAll()}
+                              />
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div className="tsukuru-action-row">
+                    <TsukuruActionConfirmDialog
+                      title={`ISIC 4610 Bot 見積要約下書き (${String(openRfq.rfqId)})`}
+                      triggerLabel="Bot 下書き要約を作成 (Draft-Only)"
+                      triggerVariant="default"
+                      showTextInput={false}
+                      getCurrentRoute={() => bundle.getRouteState().route}
+                      runWithBoundRoute={bundle.runWithBoundRoute}
+                      buildParameters={() => ({
+                        draftId: `draft:${Date.now()}`,
+                        rfqId: String(openRfq.rfqId),
+                        botProfileId: "bot-profile:cloud-itonami-isic-4610",
+                        taskKind: "summarize-quote",
+                        inferenceRail: "itonami-on-device",
+                        summary: `${String(openRfq.rfqId)} 上位 ${rankedOpenQuotes.length} 件の見積比較・総コスト要約 (Draft-Only)`,
+                        recommendedPayloadJson: JSON.stringify({
+                          topQuoteId: rankedOpenQuotes[0]?.quoteId ?? null,
+                          advisoryOnly: true,
+                        }),
+                        approvalState: "draft-only",
+                        createdAt: new Date().toISOString(),
+                      })}
+                      validateDryRun={async (params) => {
+                        const res = await bundle
+                          .client(createBotDraft)
+                          .applyAction(params, { $validateOnly: true });
+                        return extractValidationPreview(res, [
+                          `Bot Profile: ${String(params.botProfileId)}`,
+                          `タスク種別: ${String(params.taskKind)} (RFQ 状態は不変)`,
+                        ]);
+                      }}
+                      applyAction={async (params) => {
+                        await bundle.client(createBotDraft).applyAction(params);
+                      }}
+                      onCommitted={() => void refreshAll()}
+                    />
+                  </div>
+                </section>
+              )}
+
+              {awardedRfq && (
+                <section className="tsukuru-card">
+                  <h2>採択済み RFQ の束縛承認発注 (Bound Place-Order)</h2>
+                  {(() => {
+                    const q = data.quotes.find(
+                      (item) => String(item.quoteId) === String(awardedRfq.awardedQuoteId),
+                    );
+                    if (!q) return null;
+                    const qty = Number(awardedRfq.quantity);
+                    const unitPrice = Number(q.unitPriceMicros);
+                    const total = qty * unitPrice;
+                    const digest = computeBoundApprovalDigest({
+                      buyerId: String(awardedRfq.buyerId),
+                      rfqId: String(awardedRfq.rfqId),
+                      supplierId: String(q.supplierId),
+                      unitPriceMicros: unitPrice,
+                      quantity: qty,
+                      currency: String(awardedRfq.currency),
+                      totalMicros: total,
+                    });
+                    return (
+                      <TsukuruActionConfirmDialog
+                        title={`正式発注確定 (${String(awardedRfq.rfqId)})`}
+                        triggerLabel="束縛承認付きで PO を確定 (awarded → ordered)"
+                        showTextInput={false}
+                        getCurrentRoute={() => bundle.getRouteState().route}
+                        runWithBoundRoute={bundle.runWithBoundRoute}
+                        buildParameters={() => ({
+                          orderId: `po:${Date.now()}`,
+                          schemaVersion: "itonami.tsukuru.purchase-order.v1",
+                          rfqId: String(awardedRfq.rfqId),
+                          quoteId: String(q.quoteId),
+                          buyerId: String(awardedRfq.buyerId),
+                          supplierId: String(q.supplierId),
+                          quantity: qty,
+                          unit: String(awardedRfq.unit),
+                          unitPriceMicros: unitPrice,
+                          totalMicros: total,
+                          currency: String(awardedRfq.currency),
+                          incoterm: String(awardedRfq.incoterm),
+                          deliveryCountry: String(awardedRfq.deliveryCountry),
+                          fulfillmentMode: String(awardedRfq.fulfillmentMode),
+                          leadTimeDays: Number(q.leadTimeDays),
+                          approvalDigestSha256: digest,
+                          approvedBy: String(awardedRfq.buyerId),
+                          approvedAt: new Date().toISOString(),
+                          escrowStatus: "intent-recorded-fail-closed",
+                          productionStage: "material-procurement",
+                          progressPct: 10,
+                          summary: `PO 確定: ${String(awardedRfq.title)}`,
+                          updatedAt: new Date().toISOString(),
+                        })}
+                        validateDryRun={async (params) => {
+                          const res = await bundle
+                            .client(placePurchaseOrder)
+                            .applyAction(params, { $validateOnly: true });
+                          return extractValidationPreview(res, [
+                            `見積束縛 SHA-256: ${digest.slice(0, 24)}...`,
+                            `サプライヤー: ${String(q.supplierId)} · 総額: ${formatMicrosCurrency(total, String(awardedRfq.currency))}`,
+                            "注意: 決済は自動実行されず escrow_intent のみ記録されます。",
+                          ]);
+                        }}
+                        applyAction={async (params) => {
+                          await bundle.client(placePurchaseOrder).applyAction(params);
+                        }}
+                        onCommitted={() => void refreshAll()}
+                      />
+                    );
+                  })()}
+                </section>
+              )}
+
+              <section className="tsukuru-card">
+                <h2>ISIC 4610 Bot 下書き一覧 (承認待ち・状態変更権限なし)</h2>
+                <div className="tsukuru-table-wrap">
+                  <table className="tsukuru-table">
+                    <thead>
+                      <tr>
+                        <th>RFQ / タスク</th>
+                        <th>要約</th>
+                        <th>推論経路 / 承認状態</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.botDrafts.map((d) => (
+                        <tr key={String(d.draftId)}>
+                          <td>
+                            <span className="tsukuru-mono">{String(d.rfqId)}</span>
+                            <div className="tsukuru-muted">{String(d.taskKind)}</div>
+                          </td>
+                          <td>{String(d.summary)}</td>
+                          <td>
+                            <span className={statusBadgeClass(String(d.approvalState))}>
+                              {String(d.approvalState)}
+                            </span>
+                            <div className="tsukuru-muted">{String(d.inferenceRail)}</div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </div>
+          )}
+
+          {tab === "orders-qc" && (
+            <div role="tabpanel" className="tsukuru-stack" aria-label="サンプル・発注・QC 検品">
+              <section className="tsukuru-card">
+                <h2>製造発注 (PO)・工程進捗モニタリング</h2>
+                <div className="tsukuru-table-wrap">
+                  <table className="tsukuru-table">
+                    <thead>
+                      <tr>
+                        <th>PO ID / 案件</th>
+                        <th>サプライヤー / 数量・総額</th>
+                        <th>工程進捗</th>
+                        <th>エスクロー状態</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.orders.map((po) => (
+                        <tr key={String(po.orderId)}>
+                          <td>
+                            <span className="tsukuru-mono">{String(po.orderId)}</span>
+                            <div>{String(po.summary)}</div>
+                          </td>
+                          <td>
+                            <span className="tsukuru-mono">{String(po.supplierId)}</span>
+                            <div className="tsukuru-muted">
+                              {String(po.quantity)} {String(po.unit)} ·{" "}
+                              {formatMicrosCurrency(Number(po.totalMicros), String(po.currency))}
+                            </div>
+                          </td>
+                          <td>
+                            <span className={statusBadgeClass(String(po.productionStage))}>
+                              {String(po.productionStage)} ({String(po.progressPct)}%)
+                            </span>
+                            <div className="tsukuru-progress" style={{ marginTop: "0.35rem" }}>
+                              <div style={{ width: `${Math.min(100, Number(po.progressPct))}%` }} />
+                            </div>
+                          </td>
+                          <td>
+                            <span className={statusBadgeClass(String(po.escrowStatus))}>
+                              {String(po.escrowStatus)}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {primaryOrder && (
+                  <div className="tsukuru-action-row">
+                    <TsukuruActionConfirmDialog
+                      title={`生産進捗更新 (${String(primaryOrder.orderId)})`}
+                      triggerLabel="工程進捗を 95% (出荷準備) へ更新"
+                      showTextInput={false}
+                      getCurrentRoute={() => bundle.getRouteState().route}
+                      runWithBoundRoute={bundle.runWithBoundRoute}
+                      buildParameters={() => ({
+                        objectToModifyParameter: String(primaryOrder.orderId),
+                        productionStage: "ready-to-ship",
+                        progressPct: 95,
+                        updatedAt: new Date().toISOString(),
+                      })}
+                      validateDryRun={async (params) => {
+                        const res = await bundle
+                          .client(updateProductionProgress)
+                          .applyAction(params, { $validateOnly: true });
+                        return extractValidationPreview(res, [
+                          `対象 PO: ${String(primaryOrder.orderId)}`,
+                          `更新後: ready-to-ship (${String(params.progressPct)}%)`,
+                        ]);
+                      }}
+                      applyAction={async (params) => {
+                        await bundle.client(updateProductionProgress).applyAction(params);
+                      }}
+                      onCommitted={() => void refreshAll()}
+                    />
+
+                    <TsukuruActionConfirmDialog
+                      title={`AQL 検品記録追加 (${String(primaryOrder.orderId)})`}
+                      triggerLabel="出荷前検品合格を追加記録 (OSDK)"
+                      textLabel="検品所見"
+                      initialText="最終包装・ラベル・シリアル照合 合格 (AQL 1.5)"
+                      getCurrentRoute={() => bundle.getRouteState().route}
+                      runWithBoundRoute={bundle.runWithBoundRoute}
+                      buildParameters={(summaryText) => ({
+                        inspectionId: `qc:${Date.now()}`,
+                        orderId: String(primaryOrder.orderId),
+                        inspectorOrg: "Awai Independent QMS Lab",
+                        inspectionType: "final-random-inspection",
+                        aqlLevel: "Major 1.5 / Minor 2.5",
+                        defectRatePct: 0.2,
+                        verdict: "pass",
+                        evidenceCid: "bafybeifinalqcevidence002",
+                        findingsSummary: summaryText,
+                        inspectedAt: new Date().toISOString(),
+                        updatedAt: new Date().toISOString(),
+                      })}
+                      validateDryRun={async (params) => {
+                        const res = await bundle
+                          .client(recordQualityInspection)
+                          .applyAction(params, { $validateOnly: true });
+                        return extractValidationPreview(res, [
+                          `PO: ${String(primaryOrder.orderId)}`,
+                          `判定: pass · CID: ${String(params.evidenceCid)}`,
+                        ]);
+                      }}
+                      applyAction={async (params) => {
+                        await bundle.client(recordQualityInspection).applyAction(params);
+                      }}
+                      onCommitted={() => void refreshAll()}
+                    />
+                  </div>
+                )}
+              </section>
+
+              <section className="tsukuru-card">
+                <h2>サンプル評価・QC 検品台帳</h2>
+                <div className="tsukuru-table-wrap">
+                  <table className="tsukuru-table">
+                    <thead>
+                      <tr>
+                        <th>種別 / ID</th>
+                        <th>検査機関・対象</th>
+                        <th>結果・証拠 CID</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.samples.map((smp) => (
+                        <tr key={String(smp.sampleId)}>
+                          <td>
+                            サンプル <span className="tsukuru-mono">{String(smp.sampleId)}</span>
+                          </td>
+                          <td>
+                            {String(smp.supplierId)} · 数量 {String(smp.quantity)}
+                            <div className="tsukuru-muted">{String(smp.evaluationNotes)}</div>
+                          </td>
+                          <td>
+                            <span className={statusBadgeClass(String(smp.state))}>
+                              {String(smp.state)}
+                            </span>
+                            <div className="tsukuru-mono tsukuru-muted">{String(smp.trackingRef)}</div>
+                          </td>
+                        </tr>
+                      ))}
+                      {data.inspections.map((qc) => (
+                        <tr key={String(qc.inspectionId)}>
+                          <td>
+                            QC ({String(qc.aqlLevel)}){" "}
+                            <span className="tsukuru-mono">{String(qc.inspectionId)}</span>
+                          </td>
+                          <td>
+                            {String(qc.inspectorOrg)}
+                            <div className="tsukuru-muted">{String(qc.findingsSummary)}</div>
+                          </td>
+                          <td>
+                            <span className={statusBadgeClass(String(qc.verdict))}>
+                              {String(qc.verdict)} (不良率 {String(qc.defectRatePct)}%)
+                            </span>
+                            <div className="tsukuru-mono tsukuru-muted">{String(qc.evidenceCid)}</div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </div>
+          )}
+
+          {tab === "logistics-assurance" && (
+            <div role="tabpanel" className="tsukuru-stack" aria-label="越境物流・Trade Assurance">
+              <section className="tsukuru-card">
+                <h2>越境物流・通関トラッキング (TsukuruShipment)</h2>
+                <div className="tsukuru-table-wrap">
+                  <table className="tsukuru-table">
+                    <thead>
+                      <tr>
+                        <th>追跡番号 / キャリア</th>
+                        <th>ルート (Incoterm / HS)</th>
+                        <th>通関・輸送状態</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.shipments.map((shp) => (
+                        <tr key={String(shp.shipmentId)}>
+                          <td>
+                            <strong className="tsukuru-mono">{String(shp.trackingCode)}</strong>
+                            <div className="tsukuru-muted">
+                              {String(shp.carrier)} ({String(shp.mode)})
+                            </div>
+                          </td>
+                          <td>
+                            {String(shp.originPort)} → {String(shp.destinationPort)}
+                            <div className="tsukuru-muted">
+                              {String(shp.incoterm)} · HS {String(shp.hsCode)}
+                            </div>
+                          </td>
+                          <td>
+                            <span className={statusBadgeClass(String(shp.status))}>
+                              {String(shp.status)}
+                            </span>
+                            <div className="tsukuru-muted">
+                              通関: {String(shp.customsClearanceStatus)}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {primaryOrder && (
+                  <TsukuruActionConfirmDialog
+                    title={`新規船積登録 (${String(primaryOrder.orderId)})`}
+                    triggerLabel="物流トラッキング登録 (OSDK)"
+                    textLabel="追跡コード"
+                    initialText="ONE-OSA-TYO-202612-099"
+                    getCurrentRoute={() => bundle.getRouteState().route}
+                    runWithBoundRoute={bundle.runWithBoundRoute}
+                    buildParameters={(trackingText) => ({
+                      shipmentId: `shp:${Date.now()}`,
+                      orderId: String(primaryOrder.orderId),
+                      incoterm: String(primaryOrder.incoterm),
+                      carrier: "ONE Ocean Freight",
+                      mode: "sea-fcl",
+                      originPort: "JP-OSA (Osaka)",
+                      destinationPort: "US-LAX (Los Angeles)",
+                      hsCode: "847330",
+                      customsClearanceStatus: "export-cleared",
+                      trackingCode: trackingText,
+                      estimatedArrival: "2026-12-24T09:00:00.000Z",
+                      status: "booked",
+                      updatedAt: new Date().toISOString(),
+                    })}
+                    validateDryRun={async (params) => {
+                      const res = await bundle
+                        .client(upsertShipment)
+                        .applyAction(params, { $validateOnly: true });
+                      return extractValidationPreview(res, [
+                        `PO: ${String(primaryOrder.orderId)}`,
+                        `追跡: ${String(params.trackingCode)} (${String(params.incoterm)})`,
+                      ]);
+                    }}
+                    applyAction={async (params) => {
+                      await bundle.client(upsertShipment).applyAction(params);
+                    }}
+                    onCommitted={() => void refreshAll()}
+                  />
+                )}
+              </section>
+
+              <section className="tsukuru-card">
+                <h2>Trade Assurance・遅延エスクロー意図・紛争管理 (Fail-Closed)</h2>
+                <p className="tsukuru-muted">
+                  平文鍵やウォレット秘密情報の入力は禁止され、<code>kagitaba://&lt;vault&gt;/&lt;key&gt;</code> 参照のみ許可されます。自動送金 wire は常に閉鎖されています。
+                </p>
+                <div className="tsukuru-table-wrap">
+                  <table className="tsukuru-table">
+                    <thead>
+                      <tr>
+                        <th>Assurance ID / PO</th>
+                        <th>金額 / レール</th>
+                        <th>Kagitaba 参照</th>
+                        <th>ポリシー / 紛争状態</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.assurances.map((ta) => (
+                        <tr key={String(ta.assuranceId)}>
+                          <td className="tsukuru-mono">
+                            {String(ta.assuranceId)}
+                            <div className="tsukuru-muted">{String(ta.orderId)}</div>
+                          </td>
+                          <td>
+                            {formatMicrosCurrency(Number(ta.amountMicros), String(ta.currency))}
+                            <div className="tsukuru-muted">{String(ta.settlementRail)}</div>
+                          </td>
+                          <td className="tsukuru-mono">{String(ta.escrowWalletRef)}</td>
+                          <td>
+                            <span className={statusBadgeClass(String(ta.wirePolicy))}>
+                              {String(ta.wirePolicy)}
+                            </span>
+                            <div className="tsukuru-muted">紛争: {String(ta.disputeState)}</div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {primaryOrder && (
+                  <TsukuruActionConfirmDialog
+                    title={`Trade Assurance エスクロー意図更新 (${String(primaryOrder.orderId)})`}
+                    triggerLabel="エスクロー意図を検証・登録 (OSDK)"
+                    textLabel="Kagitaba 鍵参照 (kagitaba://<vault>/<key>)"
+                    initialText="kagitaba://tsukuru-escrow/buyer-intent-02"
+                    getCurrentRoute={() => bundle.getRouteState().route}
+                    runWithBoundRoute={bundle.runWithBoundRoute}
+                    buildParameters={(refText) => ({
+                      assuranceId: `ta:${Date.now()}`,
+                      orderId: String(primaryOrder.orderId),
+                      buyerId: String(primaryOrder.buyerId),
+                      supplierId: String(primaryOrder.supplierId),
+                      amountMicros: Number(primaryOrder.totalMicros),
+                      currency: String(primaryOrder.currency),
+                      settlementRail: "deferred-usdc-escrow-intent",
+                      escrowWalletRef: refText,
+                      milestoneCondition: "最終検品 pass 及び B/L 照合後の手動決済意図",
+                      disputeState: "none",
+                      disputeReason: "",
+                      wirePolicy: "fail-closed-manual-consent",
+                      updatedAt: new Date().toISOString(),
+                    })}
+                    validateDryRun={async (params) => {
+                      const res = await bundle
+                        .client(manageTradeAssurance)
+                        .applyAction(params, { $validateOnly: true });
+                      return extractValidationPreview(res, [
+                        `PO: ${String(primaryOrder.orderId)}`,
+                        `参照 URI: ${String(params.escrowWalletRef)}`,
+                        "ポリシー: fail-closed-manual-consent（自動決済なし）",
+                      ]);
+                    }}
+                    applyAction={async (params) => {
+                      await bundle.client(manageTradeAssurance).applyAction(params);
+                    }}
+                    onCommitted={() => void refreshAll()}
+                  />
+                )}
+              </section>
+            </div>
+          )}
+
+          {tab === "alibaba-governance" && (
+            <div role="tabpanel" className="tsukuru-stack" aria-label="Alibaba 比較・ISIC 4610 統制">
+              <section className="tsukuru-card">
+                <h2>Alibaba.com との 8 領域機能比較</h2>
+                <div className="tsukuru-table-wrap">
+                  <table className="tsukuru-table">
+                    <thead>
+                      <tr>
+                        <th>比較軸</th>
+                        <th>Alibaba.com</th>
+                        <th>Tsukuru (Itonami App + Yataverse + Palantir OSDK)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {ALIBABA_COMPARISON_MATRIX.map((row) => (
+                        <tr key={row.dimension}>
+                          <td>
+                            <strong>{row.dimension}</strong>
+                          </td>
+                          <td>{row.alibabaCom}</td>
+                          <td>{row.tsukuruApp}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+
+              <section className="tsukuru-card">
+                <h2>ISIC 4610 Commission-Broker-Governor & 退役ポリシー</h2>
+                <ul>
+                  <li>
+                    <strong>Profile</strong>: <code>bot-profile:cloud-itonami-isic-4610</code>（Wholesale on a fee or contract basis）
+                  </li>
+                  <li>
+                    <strong>Bot 許可タスク</strong>: <code>find-suppliers</code>, <code>draft-rfq</code>,{" "}
+                    <code>compare-quotes</code>, <code>summarize-quote</code>（Draft-Only・RFQ 状態変更不可）
+                  </li>
+                  <li>
+                    <strong>人間専用・都度承認アクション</strong>: <code>publish-rfq-inquiry</code>,{" "}
+                    <code>award-supplier-quote</code>, <code>place-purchase-order</code>,{" "}
+                    <code>manage-trade-assurance</code>
+                  </li>
+                  <li>
+                    <strong>旧 Hermes プロファイル (AWAI-3246 / AWAI-3315)</strong>: 退役済み・再有効化禁止（murakumo rail 混在禁止）
+                  </li>
+                </ul>
+              </section>
+            </div>
+          )}
+
+          {tab === "ontology-audit" && (
+            <div role="tabpanel" className="tsukuru-stack" aria-label="OSDK オントロジー・監査">
+              <section className="tsukuru-card">
+                <h2>Palantir OSDK スキーマ構成 (13 Objects / 15 Links / 19 Actions)</h2>
+                <p className="tsukuru-muted">
+                  Ontology RID: <span className="tsukuru-mono">ri.ontology.yataverse.ontology.tsukuru</span>
+                </p>
+                <div className="tsukuru-action-row">
+                  <div className="tsukuru-field">
+                    <label htmlFor="tsukuru-audit-filter">アクション別監査フィルタ</label>
+                    <select
+                      id="tsukuru-audit-filter"
+                      className="tsukuru-input"
+                      value={auditActionFilter}
+                      onChange={(e) => setAuditActionFilter(e.target.value)}
+                    >
+                      <option value="all">すべて</option>
+                      <option value="create-rfq-inquiry">create-rfq-inquiry</option>
+                      <option value="attach-design-artifact">attach-design-artifact</option>
+                      <option value="publish-rfq-inquiry">publish-rfq-inquiry</option>
+                      <option value="award-supplier-quote">award-supplier-quote</option>
+                      <option value="place-purchase-order">place-purchase-order</option>
+                      <option value="manage-trade-assurance">manage-trade-assurance</option>
+                      <option value="create-bot-draft">create-bot-draft</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="tsukuru-table-wrap" style={{ marginTop: "0.75rem" }}>
+                  <table className="tsukuru-table">
+                    <thead>
+                      <tr>
+                        <th>記録時刻 / Action</th>
+                        <th>Actor / Route</th>
+                        <th>対象 / 要約</th>
+                        <th>SHA-256 Receipt Digest</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredAudits.map((a) => (
+                        <tr key={String(a.auditId)}>
+                          <td>
+                            <div className="tsukuru-mono">{String(a.actionApiName)}</div>
+                            <div className="tsukuru-muted">{String(a.recordedAt)}</div>
+                          </td>
+                          <td>
+                            {String(a.actorKind)} ({String(a.actorId)})
+                            <div className="tsukuru-muted">
+                              {String(a.route)} · {String(a.verdict)}
+                            </div>
+                          </td>
+                          <td>
+                            <span className="tsukuru-mono">
+                              {String(a.targetObjectType)} / {String(a.targetId)}
+                            </span>
+                            <div>{String(a.summary)}</div>
+                          </td>
+                          <td className="tsukuru-mono">{String(a.receiptDigestSha256)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

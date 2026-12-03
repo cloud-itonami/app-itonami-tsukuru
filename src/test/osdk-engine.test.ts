@@ -1,0 +1,607 @@
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  TsukuruAuditRecord,
+  TsukuruPurchaseOrder,
+  TsukuruQualityInspection,
+  TsukuruRfqInquiry,
+  TsukuruShipment,
+  TsukuruSupplierQuote,
+  TsukuruTradeAssurance,
+  attachDesignArtifact,
+  awardSupplierQuote,
+  createBotDraft,
+  createRfqInquiry,
+  manageTradeAssurance,
+  placePurchaseOrder,
+  publishRfqInquiry,
+  recordQualityInspection,
+  registerSupplier,
+  submitSupplierQuote,
+  updateProductionProgress,
+  upsertShipment,
+} from "@itonami/tsukuru-sdk";
+import { LocalFoundryV2Engine } from "../lib/local-foundry-v2";
+import { computeBoundApprovalDigest, rankValidQuotes } from "../lib/semantic-ui-bridge";
+import { createTsukuruOsdkClient } from "../lib/tsukuru-osdk-client";
+
+const FIXED_NOW_MS = Date.parse("2026-12-03T05:00:00.000Z");
+
+function makeBundle() {
+  const engine = new LocalFoundryV2Engine(undefined, () => FIXED_NOW_MS);
+  return createTsukuruOsdkClient({ engine, preferTauriBridge: false });
+}
+
+function collectFilesRecursive(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir)) {
+    if (entry === "sdk" || entry === "node_modules" || entry === "target") continue;
+    const full = join(dir, entry);
+    const st = statSync(full);
+    if (st.isDirectory()) {
+      out.push(...collectFilesRecursive(full));
+    } else {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
+  it("1. executes full Alibaba B2B RFQ -> artifact -> publish -> quote rank -> award -> bound PO -> QC -> shipment -> Trade Assurance", async () => {
+    const { client, engine } = makeBundle();
+
+    await client(createRfqInquiry).applyAction({
+      rfqId: "rfq:test-cnc-01",
+      title: "CNC Heat Sink Housing 2000 pcs",
+      schemaVersion: "itonami.tsukuru.rfq.v1",
+      buyerId: "did:web:awai.network",
+      hsCode: "761699",
+      quantity: 2000,
+      unit: "pcs",
+      currency: "USD",
+      incoterm: "FOB",
+      deliveryCountry: "JP",
+      quoteDeadline: "2026-12-20T00:00:00.000Z",
+      fulfillmentMode: "mto",
+      targetUnitPriceMicros: 15000000,
+      certificationsRequiredCsv: "ISO-9001",
+      state: "draft",
+      createdAt: "2026-12-03T05:00:00.000Z",
+      updatedAt: "2026-12-03T05:00:00.000Z",
+    });
+
+    await client(attachDesignArtifact).applyAction({
+      artifactId: "art:test-cnc-step",
+      name: "heatsink-v1.step",
+      rfqId: "rfq:test-cnc-01",
+      kind: "step",
+      sha256: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      yataverseCid: "bafybeiteststep01",
+      sizeBytes: 245000,
+      simStatus: "verified-dfm",
+      uploadedBy: "did:web:awai.network",
+      createdAt: "2026-12-03T05:00:00.000Z",
+    });
+
+    await client(publishRfqInquiry).applyAction({
+      objectToModifyParameter: "rfq:test-cnc-01",
+      state: "open",
+      updatedAt: "2026-12-03T05:00:00.000Z",
+    });
+
+    await client(submitSupplierQuote).applyAction({
+      quoteId: "quote:test-a",
+      supplierId: "did:web:hanoi-sheetmetal-works.vn",
+      rfqId: "rfq:test-cnc-01",
+      unitPriceMicros: 15500000,
+      totalMicros: 31000000000,
+      currency: "USD",
+      incoterm: "FOB",
+      moq: 500,
+      leadTimeDays: 14,
+      validUntil: "2026-12-28T00:00:00.000Z",
+      toolingFeeMicros: 0,
+      sampleLeadDays: 5,
+      complianceVerified: true,
+      notes: "Hanoi fast lead",
+      state: "submitted",
+      submittedAt: "2026-12-03T05:00:00.000Z",
+      updatedAt: "2026-12-03T05:00:00.000Z",
+    });
+
+    await client(submitSupplierQuote).applyAction({
+      quoteId: "quote:test-b",
+      supplierId: "did:web:kurogane-precision.jp",
+      rfqId: "rfq:test-cnc-01",
+      unitPriceMicros: 14500000,
+      totalMicros: 29000000000,
+      currency: "USD",
+      incoterm: "FOB",
+      moq: 500,
+      leadTimeDays: 20,
+      validUntil: "2026-12-28T00:00:00.000Z",
+      toolingFeeMicros: 0,
+      sampleLeadDays: 7,
+      complianceVerified: true,
+      notes: "Kurogane best total",
+      state: "submitted",
+      submittedAt: "2026-12-03T05:00:00.000Z",
+      updatedAt: "2026-12-03T05:00:00.000Z",
+    });
+
+    const rfqQuotes = engine
+      .getSnapshot()
+      .TsukuruSupplierQuote.filter((q) => q.rfqId === "rfq:test-cnc-01");
+    const ranked = rankValidQuotes(rfqQuotes, FIXED_NOW_MS);
+    expect(ranked.map((q) => q.quoteId)).toEqual(["quote:test-b", "quote:test-a"]);
+
+    await client(awardSupplierQuote).applyAction({
+      objectToModifyParameter: "rfq:test-cnc-01",
+      awardedQuoteId: "quote:test-b",
+      awardedSupplierId: "did:web:kurogane-precision.jp",
+      state: "awarded",
+      updatedAt: "2026-12-03T05:00:00.000Z",
+    });
+
+    const digest = computeBoundApprovalDigest({
+      buyerId: "did:web:awai.network",
+      rfqId: "rfq:test-cnc-01",
+      supplierId: "did:web:kurogane-precision.jp",
+      unitPriceMicros: 14500000,
+      quantity: 2000,
+      currency: "USD",
+      totalMicros: 29000000000,
+    });
+
+    await client(placePurchaseOrder).applyAction({
+      orderId: "po:test-cnc-01",
+      schemaVersion: "itonami.tsukuru.purchase-order.v1",
+      rfqId: "rfq:test-cnc-01",
+      quoteId: "quote:test-b",
+      buyerId: "did:web:awai.network",
+      supplierId: "did:web:kurogane-precision.jp",
+      facilityId: "fac:osaka-higashi-01",
+      quantity: 2000,
+      unit: "pcs",
+      unitPriceMicros: 14500000,
+      totalMicros: 29000000000,
+      currency: "USD",
+      incoterm: "FOB",
+      deliveryCountry: "JP",
+      fulfillmentMode: "mto",
+      leadTimeDays: 20,
+      approvalDigestSha256: digest,
+      approvedBy: "did:web:awai.network",
+      approvedAt: "2026-12-03T05:00:00.000Z",
+      escrowStatus: "intent-recorded-fail-closed",
+      productionStage: "material-procurement",
+      progressPct: 15,
+      summary: "CNC Heat Sink PO",
+      updatedAt: "2026-12-03T05:00:00.000Z",
+    });
+
+    await client(updateProductionProgress).applyAction({
+      objectToModifyParameter: "po:test-cnc-01",
+      productionStage: "pre-shipment-qc",
+      progressPct: 90,
+      updatedAt: "2026-12-03T05:00:00.000Z",
+    });
+
+    await client(recordQualityInspection).applyAction({
+      inspectionId: "qc:test-cnc-01",
+      orderId: "po:test-cnc-01",
+      inspectorOrg: "Awai QMS Lab",
+      inspectionType: "pre-shipment-aql",
+      aqlLevel: "Major 1.5",
+      defectRatePct: 0.1,
+      verdict: "pass",
+      evidenceCid: "bafybeitestqccid01",
+      findingsSummary: "All dimensions within tolerance",
+      inspectedAt: "2026-12-03T05:00:00.000Z",
+      updatedAt: "2026-12-03T05:00:00.000Z",
+    });
+
+    await client(upsertShipment).applyAction({
+      shipmentId: "shp:test-cnc-01",
+      orderId: "po:test-cnc-01",
+      incoterm: "FOB",
+      carrier: "ONE",
+      mode: "sea-fcl",
+      originPort: "JP-OSA",
+      destinationPort: "JP-TYO",
+      hsCode: "761699",
+      customsClearanceStatus: "export-cleared",
+      trackingCode: "ONE-TEST-001",
+      estimatedArrival: "2026-12-25T00:00:00.000Z",
+      status: "in-transit",
+      updatedAt: "2026-12-03T05:00:00.000Z",
+    });
+
+    await client(manageTradeAssurance).applyAction({
+      assuranceId: "ta:test-cnc-01",
+      orderId: "po:test-cnc-01",
+      buyerId: "did:web:awai.network",
+      supplierId: "did:web:kurogane-precision.jp",
+      amountMicros: 29000000000,
+      currency: "USD",
+      settlementRail: "deferred-usdc-escrow-intent",
+      escrowWalletRef: "kagitaba://tsukuru-escrow/test-01",
+      milestoneCondition: "Post-QC manual buyer confirmation",
+      disputeState: "none",
+      disputeReason: "",
+      wirePolicy: "fail-closed-manual-consent",
+      updatedAt: "2026-12-03T05:00:00.000Z",
+    });
+
+    const rfqPage = await client(TsukuruRfqInquiry).fetchPage({ $pageSize: 50 });
+    const createdRfq = rfqPage.data.find((r) => r.rfqId === "rfq:test-cnc-01");
+    expect(createdRfq?.state).toBe("ordered");
+
+    const poPage = await client(TsukuruPurchaseOrder).fetchPage({ $pageSize: 50 });
+    expect(poPage.data.find((p) => p.orderId === "po:test-cnc-01")?.progressPct).toBe(90);
+
+    const qcPage = await client(TsukuruQualityInspection).fetchPage({ $pageSize: 50 });
+    expect(qcPage.data.some((q) => q.inspectionId === "qc:test-cnc-01")).toBe(true);
+
+    const shpPage = await client(TsukuruShipment).fetchPage({ $pageSize: 50 });
+    expect(shpPage.data.some((s) => s.shipmentId === "shp:test-cnc-01")).toBe(true);
+
+    const taPage = await client(TsukuruTradeAssurance).fetchPage({ $pageSize: 50 });
+    expect(taPage.data.some((t) => t.assuranceId === "ta:test-cnc-01")).toBe(true);
+
+    const auditPage = await client(TsukuruAuditRecord).fetchPage({ $pageSize: 50 });
+    expect(auditPage.data.length).toBeGreaterThanOrEqual(11);
+  });
+
+  it("2. blocks BTO/MTO/CTO RFQ publish without CAD artifacts while allowing stock RFQ", async () => {
+    const { client } = makeBundle();
+
+    const invalidRes = await client(publishRfqInquiry).applyAction(
+      { objectToModifyParameter: "rfq-20261203-pcba", state: "open" },
+      { $validateOnly: true },
+    );
+    expect(invalidRes.result).toBe("INVALID");
+    expect(invalidRes.submissionCriteria[0]?.configuredFailureMessage).toMatch(
+      /MISSING_DESIGN_ARTIFACTS/,
+    );
+
+    await client(createRfqInquiry).applyAction({
+      rfqId: "rfq:stock-item-01",
+      title: "Standard Aluminum Spacers",
+      schemaVersion: "itonami.tsukuru.rfq.v1",
+      buyerId: "did:web:awai.network",
+      hsCode: "761699",
+      quantity: 1000,
+      unit: "pcs",
+      currency: "USD",
+      incoterm: "FOB",
+      deliveryCountry: "JP",
+      quoteDeadline: "2026-12-20T00:00:00.000Z",
+      fulfillmentMode: "stock",
+      state: "draft",
+    });
+
+    const validStock = await client(publishRfqInquiry).applyAction(
+      { objectToModifyParameter: "rfq:stock-item-01", state: "open" },
+      { $validateOnly: true },
+    );
+    expect(validStock.result).toBe("VALID");
+  });
+
+  it("3. rejects self-quote, currency/incoterm mismatch, MOQ > quantity, and expired quote", async () => {
+    const { client } = makeBundle();
+
+    await client(registerSupplier).applyAction({
+      supplierId: "did:web:new-supplier-test.jp",
+      legalName: "New Test Precision KK",
+      countryCode: "JP",
+      sanctionsStatus: "clear",
+    });
+
+    const selfQuote = await client(submitSupplierQuote).applyAction(
+      {
+        rfqId: "rfq-20261203-mk1",
+        supplierId: "did:web:awai.network",
+        unitPriceMicros: 18000000,
+        currency: "USD",
+        incoterm: "FOB",
+        moq: 100,
+        leadTimeDays: 10,
+        validUntil: "2026-12-28T00:00:00.000Z",
+      },
+      { $validateOnly: true },
+    );
+    expect(selfQuote.submissionCriteria[0]?.configuredFailureMessage).toMatch(
+      /SELF_QUOTE_FORBIDDEN/,
+    );
+
+    const badCurrency = await client(submitSupplierQuote).applyAction(
+      {
+        rfqId: "rfq-20261203-mk1",
+        supplierId: "did:web:new-supplier-test.jp",
+        unitPriceMicros: 18000000,
+        currency: "EUR",
+        incoterm: "FOB",
+        moq: 100,
+        leadTimeDays: 10,
+        validUntil: "2026-12-28T00:00:00.000Z",
+      },
+      { $validateOnly: true },
+    );
+    expect(badCurrency.submissionCriteria[0]?.configuredFailureMessage).toMatch(
+      /CURRENCY_MISMATCH/,
+    );
+
+    const badIncoterm = await client(submitSupplierQuote).applyAction(
+      {
+        rfqId: "rfq-20261203-mk1",
+        supplierId: "did:web:new-supplier-test.jp",
+        unitPriceMicros: 18000000,
+        currency: "USD",
+        incoterm: "DDP",
+        moq: 100,
+        leadTimeDays: 10,
+        validUntil: "2026-12-28T00:00:00.000Z",
+      },
+      { $validateOnly: true },
+    );
+    expect(badIncoterm.submissionCriteria[0]?.configuredFailureMessage).toMatch(
+      /INCOTERM_MISMATCH/,
+    );
+
+    const badMoq = await client(submitSupplierQuote).applyAction(
+      {
+        rfqId: "rfq-20261203-mk1",
+        supplierId: "did:web:new-supplier-test.jp",
+        unitPriceMicros: 18000000,
+        currency: "USD",
+        incoterm: "FOB",
+        moq: 99999,
+        leadTimeDays: 10,
+        validUntil: "2026-12-28T00:00:00.000Z",
+      },
+      { $validateOnly: true },
+    );
+    expect(badMoq.submissionCriteria[0]?.configuredFailureMessage).toMatch(
+      /MOQ_EXCEEDS_QUANTITY/,
+    );
+
+    const expired = await client(submitSupplierQuote).applyAction(
+      {
+        rfqId: "rfq-20261203-mk1",
+        supplierId: "did:web:new-supplier-test.jp",
+        unitPriceMicros: 18000000,
+        currency: "USD",
+        incoterm: "FOB",
+        moq: 100,
+        leadTimeDays: 10,
+        validUntil: "2026-11-01T00:00:00.000Z",
+      },
+      { $validateOnly: true },
+    );
+    expect(expired.submissionCriteria[0]?.configuredFailureMessage).toMatch(
+      /QUOTE_EXPIRED/,
+    );
+  });
+
+  it("4. denies sanctioned/blocked suppliers across quotes and sample requests", async () => {
+    const { client } = makeBundle();
+
+    const blockedQuote = await client(submitSupplierQuote).applyAction(
+      {
+        rfqId: "rfq-20261203-mk1",
+        supplierId: "did:web:restricted-foundry.invalid",
+        unitPriceMicros: 10000000,
+        currency: "USD",
+        incoterm: "FOB",
+        moq: 100,
+        leadTimeDays: 10,
+        validUntil: "2026-12-28T00:00:00.000Z",
+      },
+      { $validateOnly: true },
+    );
+    expect(blockedQuote.result).toBe("INVALID");
+    expect(blockedQuote.submissionCriteria[0]?.configuredFailureMessage).toMatch(
+      /SANCTIONS_BLOCKED_SUPPLIER/,
+    );
+  });
+
+  it("5. rejects bound approval mismatch on place-purchase-order", async () => {
+    const { client } = makeBundle();
+
+    await client(awardSupplierQuote).applyAction({
+      objectToModifyParameter: "rfq-20261203-mk1",
+      awardedQuoteId: "quote:mk1-kurogane",
+      awardedSupplierId: "did:web:kurogane-precision.jp",
+      state: "awarded",
+    });
+
+    const badPo = await client(placePurchaseOrder).applyAction(
+      {
+        rfqId: "rfq-20261203-mk1",
+        supplierId: "did:web:kurogane-precision.jp",
+        approvedBy: "did:web:awai.network",
+        unitPriceMicros: 19000000,
+        quantity: 5000,
+        currency: "USD",
+        totalMicros: 95000000000,
+        approvalDigestSha256: "0".repeat(64),
+      },
+      { $validateOnly: true },
+    );
+    expect(badPo.result).toBe("INVALID");
+    expect(badPo.submissionCriteria[0]?.configuredFailureMessage).toMatch(
+      /APPROVAL_MISMATCH/,
+    );
+  });
+
+  it("6. enforces ISIC 4610 bot boundary (allows draft-only tasks, denies human-only mutations)", async () => {
+    const { client, engine } = makeBundle();
+
+    await client(createBotDraft).applyAction({
+      draftId: "draft:test-01",
+      rfqId: "rfq-20261203-mk1",
+      botProfileId: "bot-profile:cloud-itonami-isic-4610",
+      taskKind: "compare-quotes",
+      inferenceRail: "itonami-on-device",
+      summary: "Draft comparison",
+      recommendedPayloadJson: "{}",
+      approvalState: "draft-only",
+      createdAt: "2026-12-03T05:00:00.000Z",
+    });
+    expect(engine.getSnapshot().TsukuruBotDraft.some((d) => d.draftId === "draft:test-01")).toBe(
+      true,
+    );
+
+    const botDraftInvalidTask = await client(createBotDraft).applyAction(
+      {
+        draftId: "draft:test-bad",
+        rfqId: "rfq-20261203-mk1",
+        botProfileId: "bot-profile:cloud-itonami-isic-4610",
+        taskKind: "pay-supplier-automatically",
+        inferenceRail: "itonami-on-device",
+        summary: "Forbidden task",
+        recommendedPayloadJson: "{}",
+        approvalState: "draft-only",
+      },
+      { $validateOnly: true },
+    );
+    expect(botDraftInvalidTask.result).toBe("INVALID");
+    expect(botDraftInvalidTask.submissionCriteria[0]?.configuredFailureMessage).toMatch(
+      /BOT_MUTATION_FORBIDDEN/,
+    );
+
+    const botAwardRes = await engine.handleRequest(
+      "POST",
+      "/api/v2/ontologies/ri.ontology.yataverse.ontology.tsukuru/actions/award-supplier-quote/apply",
+      {
+        options: { mode: "VALIDATE_ONLY" },
+        parameters: {
+          actorKind: "ai-agent",
+          objectToModifyParameter: "rfq-20261203-mk1",
+          awardedQuoteId: "quote:mk1-kurogane",
+        },
+      },
+    );
+    const botValidation = (
+      botAwardRes.body as {
+        validation: { result: string; submissionCriteria: Array<{ configuredFailureMessage: string }> };
+      }
+    ).validation;
+    expect(botValidation.result).toBe("INVALID");
+    expect(botValidation.submissionCriteria[0]?.configuredFailureMessage).toMatch(
+      /BOT_MUTATION_FORBIDDEN/,
+    );
+  });
+
+  it("7. blocks plaintext private keys, invalid Kagitaba refs, and auto-pay wires in Trade Assurance", async () => {
+    const { client } = makeBundle();
+    const dynamicPem = ["-----BEGIN ", "PRIVATE KEY-----\nMII..."].join("");
+
+    const pemAttempt = await client(manageTradeAssurance).applyAction(
+      {
+        orderId: "po:edge-2609-batch01",
+        escrowWalletRef: dynamicPem,
+        settlementRail: "deferred-usdc-escrow-intent",
+        wirePolicy: "fail-closed-manual-consent",
+      },
+      { $validateOnly: true },
+    );
+    expect(pemAttempt.submissionCriteria[0]?.configuredFailureMessage).toMatch(
+      /SECRET_MATERIAL_FORBIDDEN/,
+    );
+
+    const badRef = await client(manageTradeAssurance).applyAction(
+      {
+        orderId: "po:edge-2609-batch01",
+        escrowWalletRef: "https://raw.example/wallet-key",
+        settlementRail: "deferred-usdc-escrow-intent",
+        wirePolicy: "fail-closed-manual-consent",
+      },
+      { $validateOnly: true },
+    );
+    expect(badRef.submissionCriteria[0]?.configuredFailureMessage).toMatch(
+      /INVALID_KAGITABA_REF/,
+    );
+
+    const autoPay = await client(manageTradeAssurance).applyAction(
+      {
+        orderId: "po:edge-2609-batch01",
+        escrowWalletRef: "kagitaba://tsukuru-escrow/buyer-intent-01",
+        settlementRail: "auto-pay",
+        wirePolicy: "fail-closed-manual-consent",
+      },
+      { $validateOnly: true },
+    );
+    expect(autoPay.submissionCriteria[0]?.configuredFailureMessage).toMatch(
+      /LIVE_PAYMENT_WIRE_CLOSED/,
+    );
+  });
+
+  it("8. fails closed on yataverse-loopback mutations when loopback or live trade wire is unavailable", async () => {
+    const bundle = createTsukuruOsdkClient({ preferTauriBridge: false });
+    await bundle.client(publishRfqInquiry).applyAction(
+      {
+        objectToModifyParameter: "rfq-20261203-pcba",
+        state: "open",
+      },
+      { $validateOnly: true },
+    );
+
+    await expect(
+      bundle.runWithBoundRoute("yataverse-loopback", () =>
+        bundle.client(publishRfqInquiry).applyAction({
+          objectToModifyParameter: "rfq-20261203-pcba",
+          state: "open",
+        }),
+      ),
+    ).rejects.toThrow(/LIVE_TRADE_WIRE_CLOSED/);
+
+    const nonTradeLoopback = createTsukuruOsdkClient({ preferTauriBridge: false });
+    await expect(
+      nonTradeLoopback.runWithBoundRoute("yataverse-loopback", () =>
+        nonTradeLoopback.client(TsukuruRfqInquiry).fetchPage({ $pageSize: 10 }),
+      ),
+    ).rejects.toThrow(/ROUTE_UNAVAILABLE_FAIL_CLOSED/);
+  });
+
+  it("9. preserves canonical ISIC 4610 profile provenance and AWAI-3315 Hermes retirement notice", () => {
+    const root = join(process.cwd());
+    const profileJson = JSON.parse(
+      readFileSync(join(root, "profiles", "business-bot-profile.json"), "utf8"),
+    ) as {
+      profile: {
+        profile_id: string;
+        business_blueprint: { governor: string };
+        provisioning: { state: string };
+      };
+    };
+    expect(profileJson.profile.profile_id).toBe("bot-profile:cloud-itonami-isic-4610");
+    expect(profileJson.profile.business_blueprint.governor).toBe("commission-broker-governor");
+    expect(profileJson.profile.provisioning.state).toBe("blueprint-only");
+
+    const hermesNotice = readFileSync(join(root, "hermes", "README.md"), "utf8");
+    expect(hermesNotice).toContain("Retired 2026-11-18 (AWAI-3246)");
+  });
+
+  it("10. passes G2 hygiene scan with zero forbidden legacy design tokens across src and ontology", () => {
+    const root = process.cwd();
+    const files = [
+      ...collectFilesRecursive(join(root, "src")),
+      ...collectFilesRecursive(join(root, "ontology")),
+      join(root, "index.html"),
+    ];
+    const forbidden = new RegExp(
+      ["jp-go" + "-dds", "dds\\" + ".css", "dds\\" + ".lock", "dads" + "-", "dds" + "-ext-"].join(
+        "|",
+      ),
+      "i",
+    );
+    for (const file of files) {
+      const content = readFileSync(file, "utf8");
+      expect(forbidden.test(content), `Forbidden token found in ${file}`).toBe(false);
+    }
+  });
+});
