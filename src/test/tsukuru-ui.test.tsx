@@ -156,77 +156,95 @@ describe("Tsukuru B2B Procurement Draft & Comparison UI + OSDK Action Confirmati
   it("links ARIA tab/tabpanel IDs and supports ArrowRight, ArrowLeft, Home, End keyboard navigation", async () => {
     renderTsukuru();
 
-    await waitFor(() => {
-      expect(
-        screen.getByRole("tab", { name: "カタログ・サプライヤー検索" }),
-      ).toHaveAttribute("aria-selected", "true");
-    });
+    const expectAllTabControlsResolved = (activeKey: string) => {
+      const allTabs = screen.getAllByRole("tab");
+      expect(allTabs).toHaveLength(6);
+      for (const tabEl of allTabs) {
+        const controlsId = tabEl.getAttribute("aria-controls");
+        expect(controlsId).toBeTruthy();
+        const panel = document.getElementById(controlsId!);
+        expect(panel).not.toBeNull();
+        expect(panel).toHaveAttribute("role", "tabpanel");
+        expect(panel).toHaveAttribute("aria-labelledby", tabEl.id);
+        if (controlsId === `tsukuru-panel-${activeKey}`) {
+          expect(panel).not.toHaveAttribute("hidden");
+          expect(panel).toHaveAttribute("tabindex", "0");
+          expect(tabEl).toHaveAttribute("aria-selected", "true");
+          expect(tabEl).toHaveAttribute("tabindex", "0");
+        } else {
+          expect(panel).toHaveAttribute("hidden");
+          expect(panel).not.toHaveAttribute("tabindex", "0");
+          expect(tabEl).toHaveAttribute("aria-selected", "false");
+          expect(tabEl).toHaveAttribute("tabindex", "-1");
+        }
+      }
+    };
 
     const tabCatalog = screen.getByRole("tab", {
       name: "カタログ・サプライヤー検索",
     });
     const tabRfq = screen.getByRole("tab", { name: "RFQ・見積比較" });
+    const tabOrders = screen.getByRole("tab", { name: "サンプル・発注・QC 検品" });
+    const tabLogistics = screen.getByRole("tab", { name: "越境物流・遅延支払意図（非預託）" });
+    const tabGovernance = screen.getByRole("tab", { name: "ISIC 4610 統制・利用境界・利用規約" });
     const tabOntology = screen.getByRole("tab", {
       name: "OSDK オントロジー・監査",
     });
 
-    expect(tabCatalog).toHaveAttribute("id", "tsukuru-tab-catalog-suppliers");
-    expect(tabCatalog).toHaveAttribute(
-      "aria-controls",
-      "tsukuru-panel-catalog-suppliers",
-    );
-    expect(tabCatalog).toHaveAttribute("tabindex", "0");
-    expect(tabRfq).toHaveAttribute("tabindex", "-1");
-
-    const initialPanel = screen.getByRole("tabpanel");
-    expect(initialPanel).toHaveAttribute(
-      "id",
-      "tsukuru-panel-catalog-suppliers",
-    );
-    expect(initialPanel).toHaveAttribute(
-      "aria-labelledby",
-      "tsukuru-tab-catalog-suppliers",
-    );
-    expect(initialPanel).toHaveAttribute("tabindex", "0");
+    // While loading: all 6 aria-controls targets remain mounted in DOM with 5 inactive hidden.
+    expect(screen.getByRole("status")).toHaveTextContent(/読み込み中/);
+    expectAllTabControlsResolved("catalog-suppliers");
 
     tabCatalog.focus();
     fireEvent.keyDown(tabCatalog, { key: "ArrowRight" });
-    expect(tabRfq).toHaveAttribute("aria-selected", "true");
-    expect(tabRfq).toHaveAttribute("tabindex", "0");
-    expect(tabCatalog).toHaveAttribute("tabindex", "-1");
     expect(document.activeElement).toBe(tabRfq);
-    expect(screen.getByRole("tabpanel")).toHaveAttribute(
-      "id",
-      "tsukuru-panel-rfq-quotes",
-    );
-    expect(screen.getByRole("tabpanel")).toHaveAttribute(
-      "aria-labelledby",
-      "tsukuru-tab-rfq-quotes",
-    );
+    expect(screen.getByRole("status")).toHaveTextContent(/読み込み中/);
+    expectAllTabControlsResolved("rfq-quotes");
 
-    fireEvent.keyDown(tabRfq, { key: "End" });
-    expect(tabOntology).toHaveAttribute("aria-selected", "true");
-    expect(document.activeElement).toBe(tabOntology);
-    expect(screen.getByRole("tabpanel")).toHaveAttribute(
-      "id",
-      "tsukuru-panel-ontology-audit",
-    );
-
-    fireEvent.keyDown(tabOntology, { key: "ArrowRight" });
-    expect(tabCatalog).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(tabRfq, { key: "Home" });
     expect(document.activeElement).toBe(tabCatalog);
+    expectAllTabControlsResolved("catalog-suppliers");
 
-    fireEvent.keyDown(tabCatalog, { key: "ArrowLeft" });
-    expect(tabOntology).toHaveAttribute("aria-selected", "true");
-    expect(document.activeElement).toBe(tabOntology);
-
-    fireEvent.keyDown(tabOntology, { key: "Home" });
-    expect(tabCatalog).toHaveAttribute("aria-selected", "true");
-    expect(document.activeElement).toBe(tabCatalog);
+    // After loading completes: all 6 panels stay resolved across keyboard & click transitions.
+    await waitFor(() => {
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+      expect(screen.getByText(/叢雲 MK-1/)).toBeInTheDocument();
+    });
+    expectAllTabControlsResolved("catalog-suppliers");
     expect(screen.getByRole("tabpanel")).toHaveAttribute(
       "id",
       "tsukuru-panel-catalog-suppliers",
     );
+
+    tabCatalog.focus();
+    fireEvent.keyDown(tabCatalog, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(tabRfq);
+    expectAllTabControlsResolved("rfq-quotes");
+
+    fireEvent.keyDown(tabRfq, { key: "End" });
+    expect(document.activeElement).toBe(tabOntology);
+    expectAllTabControlsResolved("ontology-audit");
+
+    fireEvent.keyDown(tabOntology, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(tabCatalog);
+    expectAllTabControlsResolved("catalog-suppliers");
+
+    fireEvent.keyDown(tabCatalog, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(tabOntology);
+    expectAllTabControlsResolved("ontology-audit");
+
+    fireEvent.keyDown(tabOntology, { key: "Home" });
+    expect(document.activeElement).toBe(tabCatalog);
+    expectAllTabControlsResolved("catalog-suppliers");
+
+    fireEvent.click(tabOrders);
+    expectAllTabControlsResolved("orders-qc");
+
+    fireEvent.click(tabLogistics);
+    expectAllTabControlsResolved("logistics-assurance");
+
+    fireEvent.click(tabGovernance);
+    expectAllTabControlsResolved("governance-boundary");
   });
 
   it("keeps confirmation dialog open on Escape while submitting until commit settles", async () => {

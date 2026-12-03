@@ -1,5 +1,6 @@
 import {
   type KeyboardEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useMemo,
@@ -328,6 +329,33 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
     tabRefs.current[nextKey]?.focus();
   };
 
+  const renderTabPanel = (
+    key: TabKey,
+    ariaLabel: string,
+    renderContent: () => ReactNode,
+  ) => {
+    const isActive = tab === key;
+    return (
+      <div
+        role="tabpanel"
+        id={`tsukuru-panel-${key}`}
+        aria-labelledby={`tsukuru-tab-${key}`}
+        tabIndex={isActive ? 0 : undefined}
+        hidden={!isActive}
+        className="tsukuru-stack"
+        aria-label={ariaLabel}
+      >
+        {loading
+          ? isActive && (
+              <section className="tsukuru-card" role="status">
+                OSDK B2B データグラフを読み込み中...
+              </section>
+            )
+          : isActive && renderContent()}
+      </div>
+    );
+  };
+
   return (
     <div className="tsukuru-shell">
       <header className="tsukuru-header">
@@ -441,15 +469,12 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
         </div>
       </section>
 
-      {loading ? (
-        <section className="tsukuru-card" role="status">
-          OSDK B2B データグラフを読み込み中...
-        </section>
-      ) : (
-        <>
-          {tab === "catalog-suppliers" && (
-            <div role="tabpanel" id="tsukuru-panel-catalog-suppliers" aria-labelledby="tsukuru-tab-catalog-suppliers" tabIndex={0} className="tsukuru-stack" aria-label="カタログ・サプライヤー検索">
-              <section className="tsukuru-card">
+      {renderTabPanel(
+        "catalog-suppliers",
+        "カタログ・サプライヤー検索",
+        () => (
+          <>
+            <section className="tsukuru-card">
                 <h2>卸売カタログ検索（架空デモ）・MOQ / 価格ティア</h2>
                 <div className="tsukuru-action-row">
                   <div className="tsukuru-field">
@@ -633,12 +658,16 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                   </table>
                 </div>
               </section>
-            </div>
-          )}
+            </>
+          ),
+      )}
 
-          {tab === "rfq-quotes" && (
-            <div role="tabpanel" id="tsukuru-panel-rfq-quotes" aria-labelledby="tsukuru-tab-rfq-quotes" tabIndex={0} className="tsukuru-stack" aria-label="RFQ・見積比較">
-              <section className="tsukuru-card">
+      {renderTabPanel(
+        "rfq-quotes",
+        "RFQ・見積比較",
+        () => (
+          <>
+            <section className="tsukuru-card">
                 <h2>新規 B2B 引き合い (RFQ) 作成 (itonami.tsukuru.rfq.v1)</h2>
                 <div className="tsukuru-action-row">
                   <div className="tsukuru-field">
@@ -1005,12 +1034,16 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                   </table>
                 </div>
               </section>
-            </div>
-          )}
+            </>
+          ),
+      )}
 
-          {tab === "orders-qc" && (
-            <div role="tabpanel" id="tsukuru-panel-orders-qc" aria-labelledby="tsukuru-tab-orders-qc" tabIndex={0} className="tsukuru-stack" aria-label="サンプル・発注・QC 検品">
-              <section className="tsukuru-card">
+      {renderTabPanel(
+        "orders-qc",
+        "サンプル・発注・QC 検品",
+        () => (
+          <>
+            <section className="tsukuru-card">
                 <h2>製造発注 (PO)・工程進捗モニタリング</h2>
                 <div className="tsukuru-table-wrap">
                   <table className="tsukuru-table">
@@ -1175,12 +1208,16 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                   </table>
                 </div>
               </section>
-            </div>
-          )}
+            </>
+          ),
+      )}
 
-          {tab === "logistics-assurance" && (
-            <div role="tabpanel" id="tsukuru-panel-logistics-assurance" aria-labelledby="tsukuru-tab-logistics-assurance" tabIndex={0} className="tsukuru-stack" aria-label="越境物流・遅延支払意図（非預託）">
-              <section className="tsukuru-card">
+      {renderTabPanel(
+        "logistics-assurance",
+        "越境物流・遅延支払意図（非預託）",
+        () => (
+          <>
+            <section className="tsukuru-card">
                 <h2>越境物流・通関トラッキング (TsukuruShipment)</h2>
                 <div className="tsukuru-table-wrap">
                   <table className="tsukuru-table">
@@ -1337,12 +1374,16 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                   />
                 )}
               </section>
-            </div>
-          )}
+            </>
+          ),
+      )}
 
-          {tab === "governance-boundary" && (
-            <div role="tabpanel" id="tsukuru-panel-governance-boundary" aria-labelledby="tsukuru-tab-governance-boundary" tabIndex={0} className="tsukuru-stack" aria-label="ISIC 4610 統制・利用境界・利用規約">
-              <section className="tsukuru-card">
+      {renderTabPanel(
+        "governance-boundary",
+        "ISIC 4610 統制・利用境界・利用規約",
+        () => (
+          <>
+            <section className="tsukuru-card">
                 <h2>B2B 調達機能比較（8 領域）</h2>
                 <div className="tsukuru-table-wrap">
                   <table className="tsukuru-table">
@@ -1406,12 +1447,16 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                   </li>
                 </ul>
               </section>
-            </div>
-          )}
+            </>
+          ),
+      )}
 
-          {tab === "ontology-audit" && (
-            <div role="tabpanel" id="tsukuru-panel-ontology-audit" aria-labelledby="tsukuru-tab-ontology-audit" tabIndex={0} className="tsukuru-stack" aria-label="OSDK オントロジー・監査">
-              <section className="tsukuru-card">
+      {renderTabPanel(
+        "ontology-audit",
+        "OSDK オントロジー・監査",
+        () => (
+          <>
+            <section className="tsukuru-card">
                 <h2>Palantir OSDK スキーマ構成 (13 Objects / 15 Links / 19 Actions)</h2>
                 <p className="tsukuru-muted">
                   Ontology RID: <span className="tsukuru-mono">ri.ontology.yataverse.ontology.tsukuru</span>
@@ -1472,9 +1517,8 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                   </table>
                 </div>
               </section>
-            </div>
-          )}
-        </>
+            </>
+          ),
       )}
     </div>
   );

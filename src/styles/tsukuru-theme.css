@@ -425,6 +425,11 @@
     gap: 1rem;
   }
 
+  .tsukuru-stack[hidden],
+  [role="tabpanel"][hidden] {
+    display: none;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     * {
       transition-duration: 0.01ms !important;
