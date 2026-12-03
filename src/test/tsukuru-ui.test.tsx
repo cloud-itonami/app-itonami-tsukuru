@@ -153,7 +153,7 @@ describe("Tsukuru B2B Procurement Draft & Comparison UI + OSDK Action Confirmati
     });
 
     fireEvent.change(kagitabaInput, {
-      target: { value: "kagitaba://tsukuru-escrow/buyer-intent-02" },
+      target: { value: "kagitaba://buyer-self-vault/payment-intent-02" },
     });
     fireEvent.click(screen.getByRole("button", { name: "遅延支払意図を検証・記録 (OSDK)" }));
     const assuranceDialog = await screen.findByRole("dialog");

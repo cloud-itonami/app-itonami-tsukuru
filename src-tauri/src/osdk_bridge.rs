@@ -752,7 +752,7 @@ mod tests {
                         "orderId": "po:edge-2609-batch01",
                         "settlementRail": "base-direct-pay",
                         "wirePolicy": "fail-closed-manual-consent",
-                        "escrowWalletRef": "kagitaba://tsukuru-escrow/buyer-intent-01"
+                        "escrowWalletRef": "kagitaba://buyer-self-vault/payment-intent-01"
                     }
                 })),
                 expected_route: None,

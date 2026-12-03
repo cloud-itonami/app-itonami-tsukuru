@@ -265,7 +265,7 @@ mod tests {
         assert!(validate_loopback_url("https://127.0.0.1:8788").is_err());
         assert!(validate_loopback_url("http://127.0.0.1@evil.example:8788").is_err());
 
-        assert!(validate_kagitaba_ref("kagitaba://tsukuru-escrow/buyer-intent-01").is_ok());
+        assert!(validate_kagitaba_ref("kagitaba://buyer-self-vault/payment-intent-01").is_ok());
         let dynamic_pem = concat!("-----BEGIN ", "PRIVATE KEY-----\nMII...");
         assert!(validate_kagitaba_ref(dynamic_pem).is_err());
         assert!(validate_kagitaba_ref("plain-secret-value").is_err());

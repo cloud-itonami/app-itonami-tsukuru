@@ -1340,7 +1340,7 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                     title={`遅延支払意図の検証・記録 (${String(primaryOrder.orderId)})`}
                     triggerLabel="遅延支払意図を検証・記録 (OSDK)"
                     textLabel="Kagitaba 鍵参照 (kagitaba://<vault>/<key>)"
-                    initialText="kagitaba://tsukuru-escrow/buyer-intent-02"
+                    initialText="kagitaba://buyer-self-vault/payment-intent-02"
                     getCurrentRoute={() => bundle.getRouteState().route}
                     runWithBoundRoute={bundle.runWithBoundRoute}
                     buildParameters={(refText) => ({

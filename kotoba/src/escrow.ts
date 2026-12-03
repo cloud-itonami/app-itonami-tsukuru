@@ -12,9 +12,10 @@
  *       on-chain tx. USDC has NOT been moved.
  *
  *   delivery confirmed (quality_inspection.passed)
- *     → quality-inspection flow calls @etzhayyim/sdk pay() to do the
- *       actual USDC.transfer. Writes com.etzhayyim.apps.payment.sent. The
- *       settlement step lives in qualityInspection module, not here.
+ *     → quality-inspection records inspection evidence only and NEVER
+ *       calls @etzhayyim/sdk pay() or moves USDC (settleEscrow fails closed
+ *       with LIVE_PAYMENT_WIRE_CLOSED). Any future settlement requires
+ *       separate legal review and explicit buyer-signed nexus-x402 consent.
  *
  *   cancel before delivery
  *     → refundIntent() writes com.etzhayyim.apps.payment.escrowRefunded.

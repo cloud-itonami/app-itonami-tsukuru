@@ -273,8 +273,8 @@ export const tsukuruShipment = defineObject({
 
 export const tsukuruTradeAssurance = defineObject({
   apiName: "TsukuruTradeAssurance",
-  displayName: "Tsukuru Trade Assurance",
-  pluralDisplayName: "Tsukuru Trade Assurances",
+  displayName: "Tsukuru Payment Terms Memo (Intent Only)",
+  pluralDisplayName: "Tsukuru Payment Terms Memos",
   primaryKeyPropertyApiName: "assuranceId",
   titlePropertyApiName: "milestoneCondition",
   properties: {
@@ -431,7 +431,7 @@ export const requestProductSampleAction = defineCreateObjectAction({
   objectType: tsukuruSampleRequest,
   apiName: "request-product-sample",
   displayName: "Request Product Sample",
-  description: "Request a pre-production or golden sample from a verified supplier.",
+  description: "Request a pre-production or golden sample from a registered supplier.",
   primaryKeyOption: "userInput",
 });
 
@@ -454,8 +454,8 @@ export const upsertShipmentAction = defineCreateObjectAction({
 export const manageTradeAssuranceAction = defineCreateObjectAction({
   objectType: tsukuruTradeAssurance,
   apiName: "manage-trade-assurance",
-  displayName: "Manage Trade Assurance",
-  description: "Register or update a fail-closed deferred escrow intent or dispute record referencing Kagitaba only.",
+  displayName: "Record Deferred Payment Intent",
+  description: "Record or update a non-custodial deferred payment terms memo (intent record only, no funds moved) referencing the buyer's own Kagitaba vault.",
   primaryKeyOption: "userInput",
 });
 

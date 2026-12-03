@@ -244,7 +244,7 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
       amountMicros: 29000000000,
       currency: "USD",
       settlementRail: "deferred-usdc-escrow-intent",
-      escrowWalletRef: "kagitaba://tsukuru-escrow/test-01",
+      escrowWalletRef: "kagitaba://buyer-self-vault/payment-intent-test-01",
       milestoneCondition: "Post-QC manual buyer confirmation",
       disputeState: "none",
       disputeReason: "",
@@ -673,7 +673,7 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
     const autoPay = await client(manageTradeAssurance).applyAction(
       {
         orderId: "po:edge-2609-batch01",
-        escrowWalletRef: "kagitaba://tsukuru-escrow/buyer-intent-01",
+        escrowWalletRef: "kagitaba://buyer-self-vault/payment-intent-01",
         settlementRail: "auto-pay",
         wirePolicy: "fail-closed-manual-consent",
       },
@@ -687,7 +687,7 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
       const rejectedRail = await client(manageTradeAssurance).applyAction(
         {
           orderId: "po:edge-2609-batch01",
-          escrowWalletRef: "kagitaba://tsukuru-escrow/buyer-intent-01",
+          escrowWalletRef: "kagitaba://buyer-self-vault/payment-intent-01",
           settlementRail: unapprovedRail,
           wirePolicy: "fail-closed-manual-consent",
         },
@@ -701,7 +701,7 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
     const badPolicy = await client(manageTradeAssurance).applyAction(
       {
         orderId: "po:edge-2609-batch01",
-        escrowWalletRef: "kagitaba://tsukuru-escrow/buyer-intent-01",
+        escrowWalletRef: "kagitaba://buyer-self-vault/payment-intent-01",
         settlementRail: "deferred-usdc-escrow-intent",
         wirePolicy: "auto-release",
       },
@@ -934,7 +934,7 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
         amountMicros: 18750000000,
         currency: "USD",
         settlementRail: "deferred-usdc-escrow-intent",
-        escrowWalletRef: "kagitaba://tsukuru-escrow/buyer-intent-02",
+        escrowWalletRef: "kagitaba://buyer-self-vault/payment-intent-02",
         milestoneCondition: "Post-QC manual buyer consent",
         disputeState: "none",
         disputeReason: "",

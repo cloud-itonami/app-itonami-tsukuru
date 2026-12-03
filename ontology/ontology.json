@@ -5794,7 +5794,7 @@
       "TsukuruTradeAssurance": {
         "objectType": {
           "displayMetadata": {
-            "displayName": "Tsukuru Trade Assurance",
+            "displayName": "Tsukuru Payment Terms Memo (Intent Only)",
             "icon": {
               "type": "blueprint",
               "blueprint": {
@@ -5802,7 +5802,7 @@
                 "color": "#2D72D2"
               }
             },
-            "pluralDisplayName": "Tsukuru Trade Assurances",
+            "pluralDisplayName": "Tsukuru Payment Terms Memos",
             "visibility": "NORMAL"
           },
           "primaryKeys": [
@@ -14517,7 +14517,7 @@
                 },
                 "enableLayoutUserSwitch": false
               },
-              "description": "Request a pre-production or golden sample from a verified supplier.",
+              "description": "Request a pre-production or golden sample from a registered supplier.",
               "displayName": "Request Product Sample",
               "icon": {
                 "type": "blueprint",
@@ -16440,8 +16440,8 @@
                 },
                 "enableLayoutUserSwitch": false
               },
-              "description": "Register or update a fail-closed deferred escrow intent or dispute record referencing Kagitaba only.",
-              "displayName": "Manage Trade Assurance",
+              "description": "Record or update a non-custodial deferred payment terms memo (intent record only, no funds moved) referencing the buyer's own Kagitaba vault.",
+              "displayName": "Record Deferred Payment Intent",
               "icon": {
                 "type": "blueprint",
                 "blueprint": {

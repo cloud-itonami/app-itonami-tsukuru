@@ -691,7 +691,7 @@ export function createInitialTsukuruSeed(): TsukuruSeedData {
         amountMicros: 18750000000,
         currency: "USD",
         settlementRail: "deferred-usdc-escrow-intent",
-        escrowWalletRef: "kagitaba://tsukuru-escrow/buyer-intent-01",
+        escrowWalletRef: "kagitaba://buyer-self-vault/payment-intent-01",
         milestoneCondition: "出荷前 AQL 1.5 合格 & BL 受領後の買い手手動確定 (自動決済なし)",
         disputeState: "none",
         disputeReason: "",
