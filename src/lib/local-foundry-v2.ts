@@ -154,6 +154,13 @@ const CREATE_ACTIONS = new Set([
   "record-audit",
 ]);
 
+const LIVE_TRADE_MUTATION_ACTIONS = new Set([
+  "publish-rfq-inquiry",
+  "award-supplier-quote",
+  "place-purchase-order",
+  "manage-trade-assurance",
+]);
+
 function matchesWhere(row: Record<string, unknown>, where?: WhereClause): boolean {
   if (!where) return true;
   switch (where.type) {
@@ -205,12 +212,20 @@ export class LocalFoundryV2Engine {
   private seenOperations = new Set<string>();
   private seq = 1;
   private nowMsProvider: () => number;
+  private readonly enforceLiveTradeWireClosed: boolean;
+  private readonly liveTradeWireEnabled: boolean;
 
-  constructor(initial?: TsukuruSeedData, nowMsProvider?: () => number) {
+  constructor(
+    initial?: TsukuruSeedData,
+    nowMsProvider?: () => number,
+    options?: { enforceLiveTradeWireClosed?: boolean; liveTradeWireEnabled?: boolean },
+  ) {
     this.tables = initial
       ? (JSON.parse(JSON.stringify(initial)) as TsukuruSeedData)
       : createInitialTsukuruSeed();
     this.nowMsProvider = nowMsProvider ?? (() => Date.now());
+    this.enforceLiveTradeWireClosed = options?.enforceLiveTradeWireClosed ?? false;
+    this.liveTradeWireEnabled = options?.liveTradeWireEnabled ?? false;
   }
 
   subscribe(listener: () => void): () => void {
@@ -593,12 +608,22 @@ export class LocalFoundryV2Engine {
         if (!this.findByPk("TsukuruPurchaseOrder", orderId)) {
           return { valid: false, reason: `ORDER_NOT_FOUND: '${orderId}'` };
         }
-        const rail = String(params.settlementRail ?? "deferred-usdc-escrow-intent");
-        const wirePolicy = String(params.wirePolicy ?? "fail-closed-manual-consent");
-        if (rail === "auto-pay" || wirePolicy !== "fail-closed-manual-consent") {
+        const rail =
+          params.settlementRail === undefined || params.settlementRail === null
+            ? "deferred-usdc-escrow-intent"
+            : String(params.settlementRail).trim();
+        const wirePolicy =
+          params.wirePolicy === undefined || params.wirePolicy === null
+            ? "fail-closed-manual-consent"
+            : String(params.wirePolicy).trim();
+        if (
+          rail !== "deferred-usdc-escrow-intent" ||
+          wirePolicy !== "fail-closed-manual-consent"
+        ) {
           return {
             valid: false,
-            reason: "LIVE_PAYMENT_WIRE_CLOSED: 自動決済は AWAI-3244/3246 により禁止されています。deferred-usdc-escrow-intent + fail-closed-manual-consent のみ許可されます。",
+            reason:
+              "LIVE_PAYMENT_WIRE_CLOSED: 自動決済および未承認レールは AWAI-3244/3246 により禁止されています。deferred-usdc-escrow-intent + fail-closed-manual-consent の完全一致のみ許可されます。",
           };
         }
         return validateKagitabaRef(params.escrowWalletRef);
@@ -965,7 +990,7 @@ export class LocalFoundryV2Engine {
           supplierId: String(order.supplierId),
           amountMicros: Number(params.amountMicros ?? order.totalMicros),
           currency: String(order.currency),
-          settlementRail: String(params.settlementRail ?? "deferred-usdc-escrow-intent"),
+          settlementRail: "deferred-usdc-escrow-intent",
           escrowWalletRef: String(params.escrowWalletRef),
           milestoneCondition: String(params.milestoneCondition ?? "QC合格後の買い手手動確認"),
           disputeState: String(params.disputeState ?? "none"),
@@ -1269,6 +1294,22 @@ export class LocalFoundryV2Engine {
               submissionCriteria: [],
               parameters: {},
             },
+          },
+        };
+      }
+
+      if (
+        this.enforceLiveTradeWireClosed &&
+        !this.liveTradeWireEnabled &&
+        LIVE_TRADE_MUTATION_ACTIONS.has(canonical)
+      ) {
+        return {
+          status: 403,
+          body: {
+            errorName: "LIVE_TRADE_WIRE_CLOSED",
+            errorCode: "LIVE_TRADE_WIRE_CLOSED",
+            message:
+              "LIVE_TRADE_WIRE_CLOSED: 実行側ガードにより対外取引・エスクロー変更操作は Legal / Decision / Torihiki 承認まで閉鎖されています。",
           },
         };
       }

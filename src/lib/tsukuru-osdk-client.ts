@@ -97,7 +97,8 @@ export function createTsukuruOsdkClient(options?: {
 
     if (
       isMutating &&
-      boundRoute === "yataverse-loopback" &&
+      (boundRoute === "yataverse-loopback" ||
+        (useTauri && boundRoute !== "local-inprocess")) &&
       actionName &&
       LIVE_TRADE_MUTATION_ACTIONS.has(actionName) &&
       !liveWireEnabled

@@ -18,3 +18,19 @@
 2. **ビルド・ネイティブ検証 (`AWAI-3247`)**: `pnpm run build` (`vite build`)、`cargo test --manifest-path src-tauri/Cargo.toml`、Android `x86_64`/`arm64` デバッグ APK ビルド・SHA-256 記録。
 3. **隔離・実機 QA & Store 登録 (`AWAI-3248`)**: Web/Tauri WebView・Android 実機確認及び Itonami Store カタログ登録。
 4. **法務・意思決定レビュー**: ISIC 4610 仲介境界・非預託 Trade Assurance・運営法人表示確認後、PR マージ及び `yataverse site-pack` + `car-put` + オーナーによる `_dnslink.tsukuru.itonami.app` 切替・bot 起動判断。
+
+## 3. 遅延決済（nexus-x402）接続要件と現行閉鎖境界
+
+Legal / Decision の明示承認まで、自動送金および預託 wire はアプリ全体・Tauri ブリッジ・`kotoba/` の全層で fail-closed（閉鎖）を維持します。
+
+1. **OSDK・実行側二重ガード**:
+   - `manage-trade-assurance` は `settlementRail === "deferred-usdc-escrow-intent"` かつ `wirePolicy === "fail-closed-manual-consent"` の**完全一致**のみ許可し、`auto-pay` および未知レールを `LIVE_PAYMENT_WIRE_CLOSED` で拒否します。
+   - `LIVE_TRADE_WIRE_CLOSED` はクライアント側（`tsukuru-osdk-client.ts`）に加え、Tauri 実行側（`src-tauri/src/gate.rs` + `osdk_bridge.rs`、および `LocalFoundryV2Engine` 接続モード）でも承認状態を検証し、未承認のまま `publish-rfq-inquiry` / `award-supplier-quote` / `place-purchase-order` / `manage-trade-assurance` を通しません。
+2. **AT レコード記録専用境界（`kotoba/src/`）**:
+   - `kotoba/src/escrow.ts`（`openIntent` / `refundIntent`）は AT レコード（`escrowOpened` / `escrowRefunded`）のみを記録し、USDC を移動しません。取消は「支払意図の取消（`intent-cancelled-no-funds-moved`）」として扱い、預託済み残高や返金済み残高として表示しません。
+   - `kotoba/src/settle.ts`（`@etzhayyim/sdk pay()` 生秘密鍵・Base mainnet 直接送金）および `kotoba/src/qualityInspection.ts` からの検品連動送金呼び出しは無効化済み（`LIVE_PAYMENT_WIRE_CLOSED`）であり、検品モジュールは AQL/QC 証跡の記録のみに留めます。
+3. **承認後の本番接続契約（`nexus-x402`・`AWAI-3903` / `AWAI-3244` / `AWAI-3246`）**:
+   - **単一経路・個別同意束縛**: PO ID・意図 ID・買い手・受取先（`payTo`）・ネットワーク・トークン・**USDC 最小単位の整数額**・期限を買い手の個別同意へ束縛します。注文の USD 表示額から USDC 支払額を暗黙流用せず、見積条件を確定したうえで、承認後も従来の `sdk pay()` と `nexus-x402` を並走させず単一の意図に `nexus-x402` 経路のみを選択します。
+   - **実行側前提条件**: 検品（QC pass）と B/L 照合の完了、および紛争なし（`disputeState === "none"`）を実行側で確認し、`kagitaba://<vault>/<key>` は権限付き署名境界の参照に留め、鍵非保有の Base receipt 照合を行います。
+   - **署名・送信・照合の分離と冪等性**: 署名・送信・照合を分離し、再試行時は同一意図の冪等キーと既存 tx 照合により二重払いを防止します。
+   - **Base Sepolia 受入基準**: 未同意・期限切れ・取消・紛争・金額不一致・宛先不一致・チェーン不一致・重複実行のすべてが拒否されることを確認します。

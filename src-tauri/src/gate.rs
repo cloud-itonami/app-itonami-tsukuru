@@ -176,6 +176,65 @@ pub fn validate_supplier_sanctions(sanctions_status: &str) -> Result<(), GateVio
     Ok(())
 }
 
+pub fn extract_action_api_name(path: &str) -> Option<&str> {
+    let without_query = path.split('?').next().unwrap_or(path);
+    let parts: Vec<&str> = without_query
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    if parts.len() >= 7 && parts[4] == "actions" && parts[6] == "apply" {
+        Some(parts[5])
+    } else {
+        None
+    }
+}
+
+pub fn is_live_trade_mutation_action(action_api_name: &str) -> bool {
+    matches!(
+        action_api_name,
+        "publish-rfq-inquiry"
+            | "publishRfqInquiry"
+            | "award-supplier-quote"
+            | "awardSupplierQuote"
+            | "place-purchase-order"
+            | "placePurchaseOrder"
+            | "manage-trade-assurance"
+            | "manageTradeAssurance"
+    )
+}
+
+pub fn validate_live_trade_wire(
+    action_api_name: &str,
+    live_trade_wire_enabled: bool,
+) -> Result<(), GateViolation> {
+    if is_live_trade_mutation_action(action_api_name) && !live_trade_wire_enabled {
+        return Err(GateViolation::new(
+            "LIVE_TRADE_WIRE_CLOSED",
+            format!(
+                "LIVE_TRADE_WIRE_CLOSED: execution-side guard blocks '{action_api_name}' until Legal / Decision / Torihiki approval is recorded."
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_trade_assurance_wire(
+    settlement_rail: Option<&str>,
+    wire_policy: Option<&str>,
+) -> Result<(), GateViolation> {
+    let rail = settlement_rail
+        .unwrap_or("deferred-usdc-escrow-intent")
+        .trim();
+    let policy = wire_policy.unwrap_or("fail-closed-manual-consent").trim();
+    if rail != "deferred-usdc-escrow-intent" || policy != "fail-closed-manual-consent" {
+        return Err(GateViolation::new(
+            "LIVE_PAYMENT_WIRE_CLOSED",
+            "LIVE_PAYMENT_WIRE_CLOSED: only exact deferred-usdc-escrow-intent + fail-closed-manual-consent is permitted (AWAI-3244/3246).",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,5 +265,57 @@ mod tests {
         assert!(validate_actor_action_boundary("human", "place-purchase-order").is_ok());
         assert!(validate_supplier_sanctions("blocked").is_err());
         assert!(validate_supplier_sanctions("clear").is_ok());
+    }
+
+    #[test]
+    fn trade_assurance_and_live_wire_guards_require_exact_allowlist() {
+        assert_eq!(
+            extract_action_api_name("/api/v2/ontologies/ri.test/actions/manage-trade-assurance/apply?x=1"),
+            Some("manage-trade-assurance")
+        );
+        assert_eq!(
+            extract_action_api_name("/api/v2/ontologies/ri.test/objects/TsukuruRfqInquiry"),
+            None
+        );
+
+        assert!(validate_live_trade_wire("manage-trade-assurance", false).is_err());
+        assert!(validate_live_trade_wire("manage-trade-assurance", true).is_ok());
+        assert!(validate_live_trade_wire("record-quality-inspection", false).is_ok());
+
+        assert!(
+            validate_trade_assurance_wire(
+                Some("deferred-usdc-escrow-intent"),
+                Some("fail-closed-manual-consent")
+            )
+            .is_ok()
+        );
+        assert!(validate_trade_assurance_wire(None, None).is_ok());
+        assert_eq!(
+            validate_trade_assurance_wire(Some("auto-pay"), Some("fail-closed-manual-consent"))
+                .unwrap_err()
+                .code,
+            "LIVE_PAYMENT_WIRE_CLOSED"
+        );
+        assert_eq!(
+            validate_trade_assurance_wire(Some("base-direct-pay"), Some("fail-closed-manual-consent"))
+                .unwrap_err()
+                .code,
+            "LIVE_PAYMENT_WIRE_CLOSED"
+        );
+        assert_eq!(
+            validate_trade_assurance_wire(Some(""), Some("fail-closed-manual-consent"))
+                .unwrap_err()
+                .code,
+            "LIVE_PAYMENT_WIRE_CLOSED"
+        );
+        assert_eq!(
+            validate_trade_assurance_wire(
+                Some("deferred-usdc-escrow-intent"),
+                Some("auto-release")
+            )
+            .unwrap_err()
+            .code,
+            "LIVE_PAYMENT_WIRE_CLOSED"
+        );
     }
 }

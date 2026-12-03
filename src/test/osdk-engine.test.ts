@@ -22,6 +22,10 @@ import {
   updateProductionProgress,
   upsertShipment,
 } from "@itonami/tsukuru-sdk";
+import { openIntent, refundIntent } from "../../kotoba/src/escrow";
+import { submitInspection, type KotobaPdsClient } from "../../kotoba/src/qualityInspection";
+import { settleEscrow } from "../../kotoba/src/settle";
+import { createInitialTsukuruSeed } from "../../ontology/seed";
 import { LocalFoundryV2Engine } from "../lib/local-foundry-v2";
 import { computeBoundApprovalDigest, rankValidQuotes } from "../lib/semantic-ui-bridge";
 import { createTsukuruOsdkClient } from "../lib/tsukuru-osdk-client";
@@ -538,6 +542,34 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
     expect(autoPay.submissionCriteria[0]?.configuredFailureMessage).toMatch(
       /LIVE_PAYMENT_WIRE_CLOSED/,
     );
+
+    for (const unapprovedRail of ["base-direct-pay", "x402-auto", ""]) {
+      const rejectedRail = await client(manageTradeAssurance).applyAction(
+        {
+          orderId: "po:edge-2609-batch01",
+          escrowWalletRef: "kagitaba://tsukuru-escrow/buyer-intent-01",
+          settlementRail: unapprovedRail,
+          wirePolicy: "fail-closed-manual-consent",
+        },
+        { $validateOnly: true },
+      );
+      expect(rejectedRail.submissionCriteria[0]?.configuredFailureMessage).toMatch(
+        /LIVE_PAYMENT_WIRE_CLOSED/,
+      );
+    }
+
+    const badPolicy = await client(manageTradeAssurance).applyAction(
+      {
+        orderId: "po:edge-2609-batch01",
+        escrowWalletRef: "kagitaba://tsukuru-escrow/buyer-intent-01",
+        settlementRail: "deferred-usdc-escrow-intent",
+        wirePolicy: "auto-release",
+      },
+      { $validateOnly: true },
+    );
+    expect(badPolicy.submissionCriteria[0]?.configuredFailureMessage).toMatch(
+      /LIVE_PAYMENT_WIRE_CLOSED/,
+    );
   });
 
   it("8. fails closed on yataverse-loopback mutations when loopback or live trade wire is unavailable", async () => {
@@ -603,5 +635,194 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
       const content = readFileSync(file, "utf8");
       expect(forbidden.test(content), `Forbidden token found in ${file}`).toBe(false);
     }
+  });
+
+  it("11. enforces execution-side LIVE_TRADE_WIRE_CLOSED across mutating actions even if client gate is enabled", async () => {
+    const seed = createInitialTsukuruSeed();
+    const pcbaRfq = seed.TsukuruRfqInquiry.find((r) => r.rfqId === "rfq-20261203-pcba");
+    if (pcbaRfq) {
+      pcbaRfq.fulfillmentMode = "stock";
+    }
+    seed.TsukuruRfqInquiry.push({
+      rfqId: "rfq-20261203-awarded",
+      title: "Awarded Fixture RFQ",
+      schemaVersion: "itonami.tsukuru.rfq.v1",
+      buyerId: "did:web:awai.network",
+      hsCode: "761699",
+      quantity: 10,
+      unit: "pcs",
+      currency: "USD",
+      incoterm: "FOB",
+      deliveryCountry: "JP",
+      quoteDeadline: "2026-12-30T00:00:00.000Z",
+      fulfillmentMode: "stock",
+      targetUnitPriceMicros: 1000000,
+      certificationsRequiredCsv: "ISO-9001",
+      state: "awarded",
+      awardedSupplierId: "did:web:kurogane-precision.jp",
+      awardedQuoteId: "quote:awarded-01",
+      approvalDigestSha256: "",
+      createdAt: "2026-12-03T05:00:00.000Z",
+      updatedAt: "2026-12-03T05:00:00.000Z",
+    });
+    seed.TsukuruSupplierQuote.push({
+      quoteId: "quote:awarded-01",
+      supplierId: "did:web:kurogane-precision.jp",
+      rfqId: "rfq-20261203-awarded",
+      unitPriceMicros: 1000000,
+      totalMicros: 10000000,
+      currency: "USD",
+      incoterm: "FOB",
+      moq: 1,
+      leadTimeDays: 14,
+      validUntil: "2026-12-30T00:00:00.000Z",
+      toolingFeeMicros: 0,
+      sampleLeadDays: 5,
+      complianceVerified: true,
+      notes: "Awarded test quote",
+      state: "submitted",
+      submittedAt: "2026-12-03T05:00:00.000Z",
+      updatedAt: "2026-12-03T05:00:00.000Z",
+    });
+
+    const guardedEngine = new LocalFoundryV2Engine(seed, () => FIXED_NOW_MS, {
+      enforceLiveTradeWireClosed: true,
+      liveTradeWireEnabled: false,
+    });
+    const bypassedClientBundle = createTsukuruOsdkClient({
+      engine: guardedEngine,
+      preferTauriBridge: false,
+      liveTradeWireEnabled: true,
+    });
+
+    await expect(
+      bypassedClientBundle.client(publishRfqInquiry).applyAction({
+        objectToModifyParameter: "rfq-20261203-pcba",
+        state: "open",
+      }),
+    ).rejects.toThrow(/LIVE_TRADE_WIRE_CLOSED/);
+
+    await expect(
+      bypassedClientBundle.client(awardSupplierQuote).applyAction({
+        objectToModifyParameter: "rfq-20261203-mk1",
+        awardedQuoteId: "quote:mk1-kurogane",
+      }),
+    ).rejects.toThrow(/LIVE_TRADE_WIRE_CLOSED/);
+
+    const digest = computeBoundApprovalDigest({
+      buyerId: "did:web:awai.network",
+      rfqId: "rfq-20261203-awarded",
+      supplierId: "did:web:kurogane-precision.jp",
+      unitPriceMicros: 1000000,
+      quantity: 10,
+      currency: "USD",
+      totalMicros: 10000000,
+    });
+    await expect(
+      bypassedClientBundle.client(placePurchaseOrder).applyAction({
+        orderId: "po:awarded-01",
+        rfqId: "rfq-20261203-awarded",
+        quoteId: "quote:awarded-01",
+        buyerId: "did:web:awai.network",
+        supplierId: "did:web:kurogane-precision.jp",
+        unitPriceMicros: 1000000,
+        quantity: 10,
+        currency: "USD",
+        totalMicros: 10000000,
+        approvedBy: "did:web:awai.network",
+        approvalDigestSha256: digest,
+      }),
+    ).rejects.toThrow(/LIVE_TRADE_WIRE_CLOSED/);
+
+    await expect(
+      bypassedClientBundle.client(manageTradeAssurance).applyAction({
+        assuranceId: "ta:blocked-01",
+        orderId: "po:edge-2609-batch01",
+        buyerId: "did:web:awai.network",
+        supplierId: "did:web:formosa-smt-thermal.tw",
+        amountMicros: 18750000000,
+        currency: "USD",
+        settlementRail: "deferred-usdc-escrow-intent",
+        escrowWalletRef: "kagitaba://tsukuru-escrow/buyer-intent-02",
+        milestoneCondition: "Post-QC manual buyer consent",
+        disputeState: "none",
+        disputeReason: "",
+        wirePolicy: "fail-closed-manual-consent",
+        updatedAt: "2026-12-03T05:00:00.000Z",
+      }),
+    ).rejects.toThrow(/LIVE_TRADE_WIRE_CLOSED/);
+  });
+
+  it("12. disables kotoba direct EOA pay() settlement & qualityInspection trigger, and marks intent helpers non-custodial", async () => {
+    const dummyPrivateKey = ("0x" + "11".repeat(32)) as `0x${string}`;
+    const dummyAddr = ("0x" + "22".repeat(20)) as `0x${string}`;
+    const orderUri = "at://did:plc:buyer/com.etzhayyim.apps.tsukuru.productionOrder/1";
+    const intentUri = "at://did:plc:buyer/com.etzhayyim.apps.payment.escrowOpened/1";
+
+    await expect(
+      settleEscrow({
+        to: dummyAddr,
+        privateKey: dummyPrivateKey,
+        payment: { method: "escrow_intent", amountUsdcMicros: 1_000_000 },
+        productionOrderUri: orderUri,
+        escrowIntentUri: intentUri,
+      }),
+    ).rejects.toThrow(/LIVE_PAYMENT_WIRE_CLOSED/);
+
+    const writes: Array<{ collection: string; record: Record<string, unknown>; rkey?: string }> = [];
+    const reads: Array<{ collection: string; rkey?: string }> = [];
+    let writeSeq = 0;
+
+    const mockPds: KotobaPdsClient = {
+      async write(input) {
+        writeSeq += 1;
+        writes.push(input);
+        return { uri: `at://did:plc:buyer/${input.collection}/${writeSeq}` };
+      },
+      async read(input) {
+        reads.push({ collection: input.collection, rkey: input.rkey });
+        return { records: [] };
+      },
+    };
+
+    const inspectionOut = await submitInspection(
+      mockPds,
+      {
+        productionOrderUri: orderUri,
+        inspectorDid: "did:plc:inspector",
+        result: "pass",
+      },
+      {
+        manufacturerWallet: dummyAddr,
+        buyerPrivateKey: dummyPrivateKey,
+        rpcUrl: "https://sepolia.base.org",
+      },
+    );
+
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.collection).toBe("com.etzhayyim.apps.tsukuru.qualityInspection");
+    expect(reads).toHaveLength(0);
+    expect(inspectionOut.status).toBe("recorded");
+    expect(inspectionOut.paymentSentUri).toBeUndefined();
+    expect(inspectionOut.txHash).toBeUndefined();
+    expect(inspectionOut.error).toMatch(/LIVE_PAYMENT_WIRE_CLOSED/);
+
+    const opened = await openIntent(mockPds, {
+      to: dummyAddr,
+      payment: { method: "escrow_intent", amountUsdcMicros: 1_000_000 },
+      forUri: orderUri,
+    });
+    expect(opened.intentOnly).toBe(true);
+    expect(opened.fundsMoved).toBe(false);
+
+    const refunded = await refundIntent(mockPds, {
+      escrowIntentUri: opened.escrowIntentUri,
+      productionOrderUri: orderUri,
+      reason: "buyer-cancelled",
+      refundedByDid: "did:plc:buyer",
+    });
+    expect(refunded.intentOnly).toBe(true);
+    expect(refunded.fundsMoved).toBe(false);
+    expect(refunded.cancellationKind).toBe("intent-cancelled-no-funds-moved");
   });
 });

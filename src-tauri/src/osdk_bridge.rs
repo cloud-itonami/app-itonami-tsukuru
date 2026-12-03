@@ -28,12 +28,14 @@ pub struct OsdkProxyResponse {
 
 pub struct OsdkBridge {
     loopback_url: String,
+    live_trade_wire_enabled: bool,
 }
 
 impl Default for OsdkBridge {
     fn default() -> Self {
         Self {
             loopback_url: "http://127.0.0.1:8788".to_string(),
+            live_trade_wire_enabled: false,
         }
     }
 }
@@ -44,7 +46,35 @@ impl OsdkBridge {
             .map_err(|e| format!("{}: {}", e.code, e.message))?;
         Ok(Self {
             loopback_url: validated,
+            live_trade_wire_enabled: false,
         })
+    }
+
+    fn gate_violation_response(violation: gate::GateViolation) -> OsdkProxyResponse {
+        OsdkProxyResponse {
+            status: 403,
+            route: "yataverse-loopback".to_string(),
+            body: json!({
+                "errorName": violation.code,
+                "errorCode": violation.code,
+                "message": violation.message,
+            }),
+            fallback_reason: Some(violation.code.to_string()),
+        }
+    }
+
+    fn optional_string_param<'a>(
+        params: Option<&'a Value>,
+        key: &str,
+    ) -> Result<Option<&'a str>, gate::GateViolation> {
+        match params.and_then(|p| p.get(key)) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s.as_str())),
+            Some(_) => Err(gate::GateViolation::new(
+                "LIVE_PAYMENT_WIRE_CLOSED",
+                format!("LIVE_PAYMENT_WIRE_CLOSED: parameter '{key}' must be a string"),
+            )),
+        }
     }
 
     pub fn endpoint(&self) -> &str {
@@ -171,12 +201,60 @@ impl OsdkBridge {
             };
         }
 
-        let must_fail_closed = req.expected_route.as_deref() == Some("yataverse-loopback")
-            || Self::is_mutating_action_request(
-                &validated_method,
-                &validated_path,
-                req.body.as_ref(),
-            );
+        let is_mutating = Self::is_mutating_action_request(
+            &validated_method,
+            &validated_path,
+            req.body.as_ref(),
+        );
+
+        if is_mutating {
+            if let Some(action_name) = gate::extract_action_api_name(&validated_path) {
+                let params = req.body.as_ref().and_then(|b| b.get("parameters"));
+                let actor_kind = match params.and_then(|p| p.get("actorKind")) {
+                    None | Some(Value::Null) => "human",
+                    Some(Value::String(s)) => s.as_str(),
+                    Some(_) => "__invalid__",
+                };
+                if let Err(violation) =
+                    gate::validate_actor_action_boundary(actor_kind, action_name)
+                {
+                    return Self::gate_violation_response(violation);
+                }
+                if matches!(
+                    action_name,
+                    "manage-trade-assurance" | "manageTradeAssurance"
+                ) {
+                    let settlement_rail = match Self::optional_string_param(params, "settlementRail") {
+                        Ok(v) => v,
+                        Err(violation) => return Self::gate_violation_response(violation),
+                    };
+                    let wire_policy = match Self::optional_string_param(params, "wirePolicy") {
+                        Ok(v) => v,
+                        Err(violation) => return Self::gate_violation_response(violation),
+                    };
+                    if let Err(violation) =
+                        gate::validate_trade_assurance_wire(settlement_rail, wire_policy)
+                    {
+                        return Self::gate_violation_response(violation);
+                    }
+                    let escrow_wallet_ref = params
+                        .and_then(|p| p.get("escrowWalletRef"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if let Err(violation) = gate::validate_kagitaba_ref(escrow_wallet_ref) {
+                        return Self::gate_violation_response(violation);
+                    }
+                }
+                if let Err(violation) =
+                    gate::validate_live_trade_wire(action_name, self.live_trade_wire_enabled)
+                {
+                    return Self::gate_violation_response(violation);
+                }
+            }
+        }
+
+        let must_fail_closed =
+            req.expected_route.as_deref() == Some("yataverse-loopback") || is_mutating;
 
         match self.try_loopback_http(&validated_method, &validated_path, req.body.as_ref()) {
             Ok((status, _)) if (300..=399).contains(&status) => {
@@ -328,13 +406,53 @@ mod tests {
         let bridge_down = OsdkBridge::new("http://127.0.0.1:9").unwrap();
         let store = TsukuruStore::in_memory();
 
-        let write_resp = bridge_down.forward_or_fallback(
+        let live_trade_blocked = bridge_down.forward_or_fallback(
             &OsdkProxyRequest {
                 method: "POST".to_string(),
                 path: "/api/v2/ontologies/ri.test/actions/place-purchase-order/apply".to_string(),
                 body: Some(json!({
                     "options": { "mode": "VALIDATE_AND_EXECUTE" },
                     "parameters": { "rfqId": "rfq-20261203-mk1" }
+                })),
+                expected_route: None,
+            },
+            &store,
+        );
+        assert_eq!(live_trade_blocked.status, 403);
+        assert_eq!(live_trade_blocked.body["errorCode"], "LIVE_TRADE_WIRE_CLOSED");
+
+        let unknown_rail_blocked = bridge_down.forward_or_fallback(
+            &OsdkProxyRequest {
+                method: "POST".to_string(),
+                path: "/api/v2/ontologies/ri.test/actions/manage-trade-assurance/apply"
+                    .to_string(),
+                body: Some(json!({
+                    "options": { "mode": "VALIDATE_AND_EXECUTE" },
+                    "parameters": {
+                        "orderId": "po:edge-2609-batch01",
+                        "settlementRail": "base-direct-pay",
+                        "wirePolicy": "fail-closed-manual-consent",
+                        "escrowWalletRef": "kagitaba://tsukuru-escrow/buyer-intent-01"
+                    }
+                })),
+                expected_route: None,
+            },
+            &store,
+        );
+        assert_eq!(unknown_rail_blocked.status, 403);
+        assert_eq!(
+            unknown_rail_blocked.body["errorCode"],
+            "LIVE_PAYMENT_WIRE_CLOSED"
+        );
+
+        let write_resp = bridge_down.forward_or_fallback(
+            &OsdkProxyRequest {
+                method: "POST".to_string(),
+                path: "/api/v2/ontologies/ri.test/actions/record-quality-inspection/apply"
+                    .to_string(),
+                body: Some(json!({
+                    "options": { "mode": "VALIDATE_AND_EXECUTE" },
+                    "parameters": { "orderId": "po:edge-2609-batch01", "verdict": "pass" }
                 })),
                 expected_route: None,
             },

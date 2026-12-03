@@ -1230,7 +1230,7 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
               <section className="tsukuru-card">
                 <h2>Trade Assurance・遅延エスクロー意図・紛争管理 (Fail-Closed)</h2>
                 <p className="tsukuru-muted">
-                  平文鍵やウォレット秘密情報の入力は禁止され、<code>kagitaba://&lt;vault&gt;/&lt;key&gt;</code> 参照のみ許可されます。自動送金 wire は常に閉鎖されています。
+                  平文鍵やウォレット秘密情報の入力は禁止され、<code>kagitaba://&lt;vault&gt;/&lt;key&gt;</code> 参照のみ許可されます。登録されるのは非預託の遅延支払意図（<code>deferred-usdc-escrow-intent</code>）の記録のみであり、USDC の移動・預託は発生しません（取消は意図の取消として扱われ、返金済み・預託済み残高にはなりません）。自動送金 wire は常に閉鎖されています。
                 </p>
                 <div className="tsukuru-table-wrap">
                   <table className="tsukuru-table">
@@ -1296,7 +1296,7 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                       return extractValidationPreview(res, [
                         `PO: ${String(primaryOrder.orderId)}`,
                         `参照 URI: ${String(params.escrowWalletRef)}`,
-                        "ポリシー: fail-closed-manual-consent（自動決済なし）",
+                        "ポリシー: deferred-usdc-escrow-intent + fail-closed-manual-consent（非預託・支払意図記録のみ・自動送金なし）",
                       ]);
                     }}
                     applyAction={async (params) => {
