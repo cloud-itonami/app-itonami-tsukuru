@@ -1,0 +1,9 @@
+{
+  "identifier": "tsukuru-local",
+  "description": "Main window may invoke only Tsukuru OSDK loopback proxy and host status. Zero filesystem, shell, installer, or external network access (AWAI-3247).",
+  "windows": ["main"],
+  "permissions": [
+    "allow-tsukuru-osdk-request",
+    "allow-tsukuru-host-status"
+  ]
+}

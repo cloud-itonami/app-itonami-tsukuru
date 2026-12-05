@@ -1,2 +1,7 @@
 node_modules/
 .agent-output/compiled/
+dist/
+ontology/sdk/
+.sdk-new-*/
+.sdk-previous-*/
+src-tauri/target/

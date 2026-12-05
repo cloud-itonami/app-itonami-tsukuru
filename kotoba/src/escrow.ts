@@ -12,27 +12,37 @@
  *       on-chain tx. USDC has NOT been moved.
  *
  *   delivery confirmed (quality_inspection.passed)
- *     → quality-inspection flow calls @etzhayyim/sdk pay() to do the
- *       actual USDC.transfer. Writes com.etzhayyim.apps.payment.sent. The
- *       settlement step lives in qualityInspection module, not here.
+ *     → quality-inspection records inspection evidence only and NEVER
+ *       calls @etzhayyim/sdk pay() or moves USDC (settleEscrow fails closed
+ *       with LIVE_PAYMENT_WIRE_CLOSED). Any future settlement requires
+ *       separate legal review and explicit buyer-signed nexus-x402 consent.
  *
  *   cancel before delivery
  *     → refundIntent() writes com.etzhayyim.apps.payment.escrowRefunded.
  *       No on-chain tx (USDC was never moved).
  *
- * This is record-state-machine escrow, not on-chain escrow. The state
- * transition is enforced by application logic + AT firehose audit
- * trail rather than a Safe contract. Migration to on-chain Safe-based
- * escrow happens when @etzhayyim/sdk escrowOpen() / escrowRelease()
- * ship (currently throws "v0.2+" per pay.ts:307-321).
+ * This module writes non-custodial deferred-payment AT records ONLY.
+ * No USDC is moved, deposited, held, or refunded on-chain when calling
+ * `openIntent()` or `refundIntent()`. Cancellation via `refundIntent()`
+ * records intent cancellation and must NEVER be displayed as a deposited
+ * or refunded USDC balance. Direct `@etzhayyim/sdk pay()` settlement is
+ * disabled in Tsukuru; post-approval settlement uses explicit buyer
+ * consent via `nexus-x402`.
  */
 
-import type { Etzhayyim } from "@etzhayyim/sdk";
 import type {
   EscrowOpenedRecord,
   EscrowRefundedRecord,
   PaymentIntent,
 } from "./types.js";
+
+export interface KotobaIntentWriteClient {
+  write(input: {
+    collection: string;
+    record: Record<string, unknown>;
+    rkey?: string;
+  }): Promise<{ uri: string }>;
+}
 
 const USDC_BASE = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" as const;
 const BASE_CHAIN_ID = 8453 as const;
@@ -53,14 +63,18 @@ export interface OpenIntentOpts {
 }
 
 /**
- * Open a deferred-payment intent. Phase 2: record-only (no on-chain
- * Safe deploy yet — SDK v0.2+). Returns the escrowOpened AT URI for
- * binding to the productionOrder record.
+ * Open a non-custodial deferred-payment intent record (AT record only;
+ * no USDC moved). Returns the escrowOpened AT URI alongside explicit
+ * `intentOnly: true, fundsMoved: false` metadata.
  */
 export async function openIntent(
-  e: Etzhayyim,
+  e: KotobaIntentWriteClient,
   opts: OpenIntentOpts
-): Promise<{ escrowIntentUri: string }> {
+): Promise<{
+  escrowIntentUri: string;
+  intentOnly: true;
+  fundsMoved: false;
+}> {
   const now = new Date();
   const dueDate = new Date(
     now.getTime() + (opts.intentTtlDays ?? 60) * MS_PER_DAY
@@ -86,7 +100,11 @@ export async function openIntent(
     record: record as unknown as Record<string, unknown>,
   });
 
-  return { escrowIntentUri: receipt.uri };
+  return {
+    escrowIntentUri: receipt.uri,
+    intentOnly: true,
+    fundsMoved: false,
+  };
 }
 
 export interface RefundIntentOpts {
@@ -97,19 +115,19 @@ export interface RefundIntentOpts {
 }
 
 /**
- * Refund a deferred-payment intent. Phase 2: record-only state
- * transition (no on-chain tx — USDC was never moved). Writes
- * com.etzhayyim.apps.payment.escrowRefunded record.
- *
- * Note: the escrowRefunded lexicon doesn't exist yet — it will be
- * added alongside this kotoba PR when the SDK escrowRelease lands.
- * For Phase 2 consumers SHOULD treat the firehose event as a state-
- * transition signal until the lexicon is added.
+ * Cancel a deferred-payment intent record (AT record only; no USDC was
+ * ever moved or refunded on-chain). Consumers must treat this strictly
+ * as intent cancellation, never as a deposited or refunded balance.
  */
 export async function refundIntent(
-  e: Etzhayyim,
+  e: KotobaIntentWriteClient,
   opts: RefundIntentOpts
-): Promise<{ escrowRefundUri: string }> {
+): Promise<{
+  escrowRefundUri: string;
+  intentOnly: true;
+  fundsMoved: false;
+  cancellationKind: "intent-cancelled-no-funds-moved";
+}> {
   const record: EscrowRefundedRecord = {
     forEscrowUri: opts.escrowIntentUri,
     forProductionOrderUri: opts.productionOrderUri,
@@ -125,5 +143,10 @@ export async function refundIntent(
     record: record as unknown as Record<string, unknown>,
   });
 
-  return { escrowRefundUri: receipt.uri };
+  return {
+    escrowRefundUri: receipt.uri,
+    intentOnly: true,
+    fundsMoved: false,
+    cancellationKind: "intent-cancelled-no-funds-moved",
+  };
 }
