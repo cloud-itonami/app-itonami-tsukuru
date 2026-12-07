@@ -5,3 +5,6 @@ ontology/sdk/
 .sdk-new-*/
 .sdk-previous-*/
 src-tauri/target/
+
+# OSDK (Kanji #655 dual-maintenance): compiled IR of osdk/ontology.mts
+osdk/ontology.json
