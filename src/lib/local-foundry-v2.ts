@@ -268,6 +268,14 @@ export class LocalFoundryV2Engine {
     return id;
   }
 
+  private nextUniqueAuditId(): string {
+    let candidate = this.nextId("audit");
+    while (this.tables.TsukuruAuditRecord.some((row) => row.auditId === candidate)) {
+      candidate = this.nextId("audit");
+    }
+    return candidate;
+  }
+
   getSnapshot(): TsukuruSeedData {
     return JSON.parse(JSON.stringify(this.tables)) as TsukuruSeedData;
   }
@@ -327,26 +335,30 @@ export class LocalFoundryV2Engine {
   }
 
   private resolvePrincipalForAudit(
-    params: Record<string, unknown>,
     principal?: ActorPrincipalInput,
   ): AuthenticatedActorPrincipal {
-    const actorKindRaw =
-      (principal?.actorKind ? String(principal.actorKind).trim() : "") ||
-      (params.actorKind !== undefined && params.actorKind !== null
-        ? String(params.actorKind).trim()
-        : "");
-    const actorKind: "human" | "ai-agent" = actorKindRaw === "ai-agent" ? "ai-agent" : "human";
+    const actorKind =
+      typeof principal?.actorKind === "string" ? principal.actorKind.trim() : "";
     const actorId =
-      (principal?.actorId ? String(principal.actorId).trim() : "") ||
-      String(params.actorId ?? "").trim() ||
-      (actorKind === "ai-agent" ? CANONICAL_BOT_PROFILE_ID : "did:web:awai.network");
+      typeof principal?.actorId === "string" ? principal.actorId.trim() : "";
+    if ((actorKind !== "human" && actorKind !== "ai-agent") || !actorId) {
+      throw new Error(
+        "MISSING_ACTOR_PRINCIPAL: 監査記録には認証済み主体 (actorKind および actorId) が必須です。",
+      );
+    }
+    const botProfileId =
+      typeof principal?.botProfileId === "string" && principal.botProfileId.trim().length > 0
+        ? principal.botProfileId.trim()
+        : undefined;
+    if (actorKind === "ai-agent" && botProfileId !== CANONICAL_BOT_PROFILE_ID) {
+      throw new Error(
+        `INVALID_BOT_PROFILE_ID: ai-agent 主体には正本 Bot Profile ID ('${CANONICAL_BOT_PROFILE_ID}') が必須です。`,
+      );
+    }
     return {
       actorKind,
       actorId,
-      botProfileId:
-        actorKind === "ai-agent"
-          ? CANONICAL_BOT_PROFILE_ID
-          : principal?.botProfileId,
+      botProfileId,
     };
   }
 
@@ -355,37 +367,84 @@ export class LocalFoundryV2Engine {
     params: Record<string, unknown>,
     principal?: ActorPrincipalInput,
   ): { valid: boolean; reason?: string } {
-    const principalActorKind = principal?.actorKind ? String(principal.actorKind).trim() : "";
-    const paramActorKind =
-      params.actorKind !== undefined && params.actorKind !== null
-        ? String(params.actorKind).trim()
-        : "";
-    if (principalActorKind && paramActorKind && principalActorKind !== paramActorKind) {
+    const principalActorKind =
+      typeof principal?.actorKind === "string" ? principal.actorKind.trim() : "";
+    const principalActorId =
+      typeof principal?.actorId === "string" ? principal.actorId.trim() : "";
+    if (!principalActorKind || !principalActorId) {
       return {
         valid: false,
-        reason: `ACTOR_PRINCIPAL_MISMATCH: 認証済み主体 (${principalActorKind}) とパラメータ actorKind (${paramActorKind}) が一致しません。`,
+        reason:
+          "MISSING_ACTOR_PRINCIPAL: 認証済み主体 (actorKind および actorId) が未指定のため操作を拒否しました。",
       };
     }
 
-    const effectiveActorKind = principalActorKind || paramActorKind;
-    const actorBoundary = validateActorActionBoundary(effectiveActorKind, canonicalAction);
+    const actorBoundary = validateActorActionBoundary(principalActorKind, canonicalAction);
     if (!actorBoundary.valid) return actorBoundary;
 
-    if (effectiveActorKind === "ai-agent") {
-      const principalProfile =
-        principal?.botProfileId !== undefined ? String(principal.botProfileId).trim() : "";
-      const paramProfile =
-        params.botProfileId !== undefined && params.botProfileId !== null
-          ? String(params.botProfileId).trim()
-          : "";
-      if (principalProfile && paramProfile && principalProfile !== paramProfile) {
+    if (params.actorKind !== undefined && params.actorKind !== null) {
+      const paramActorKind =
+        typeof params.actorKind === "string" ? params.actorKind.trim() : "__invalid__";
+      if (paramActorKind !== principalActorKind) {
         return {
           valid: false,
-          reason: `INVALID_BOT_PROFILE_ID: 認証済み Bot Profile ID (${principalProfile}) とパラメータ botProfileId (${paramProfile}) が一致しません。`,
+          reason: `ACTOR_PRINCIPAL_MISMATCH: 認証済み主体 (${principalActorKind}) とパラメータ actorKind (${String(params.actorKind)}) が一致しません。`,
         };
       }
-      const profileCheck = validateCanonicalBotProfileId(principalProfile || paramProfile);
+    }
+
+    if (params.actorId !== undefined && params.actorId !== null) {
+      const paramActorId =
+        typeof params.actorId === "string" ? params.actorId.trim() : "__invalid__";
+      if (paramActorId !== principalActorId) {
+        return {
+          valid: false,
+          reason: `ACTOR_PRINCIPAL_MISMATCH: 認証済み actorId (${principalActorId}) とパラメータ actorId (${String(params.actorId)}) が一致しません。`,
+        };
+      }
+    }
+
+    const principalProfile =
+      typeof principal?.botProfileId === "string" ? principal.botProfileId.trim() : "";
+    if (principalActorKind === "ai-agent") {
+      const profileCheck = validateCanonicalBotProfileId(principalProfile);
       if (!profileCheck.valid) return profileCheck;
+      if (params.botProfileId !== undefined && params.botProfileId !== null) {
+        const paramProfile =
+          typeof params.botProfileId === "string" ? params.botProfileId.trim() : "__invalid__";
+        if (paramProfile !== principalProfile) {
+          return {
+            valid: false,
+            reason: `INVALID_BOT_PROFILE_ID: 認証済み Bot Profile ID (${principalProfile}) とパラメータ botProfileId (${String(params.botProfileId)}) が一致しません。`,
+          };
+        }
+      }
+    } else if (
+      canonicalAction !== "create-bot-draft" &&
+      params.botProfileId !== undefined &&
+      params.botProfileId !== null
+    ) {
+      const paramProfile =
+        typeof params.botProfileId === "string" ? params.botProfileId.trim() : "__invalid__";
+      if (paramProfile !== principalProfile) {
+        return {
+          valid: false,
+          reason: `INVALID_BOT_PROFILE_ID: 認証済み主体 (${principalActorKind}) の botProfileId (${principalProfile || "none"}) とパラメータ botProfileId (${String(params.botProfileId)}) が一致しません。`,
+        };
+      }
+    } else if (
+      principalProfile &&
+      params.botProfileId !== undefined &&
+      params.botProfileId !== null
+    ) {
+      const paramProfile =
+        typeof params.botProfileId === "string" ? params.botProfileId.trim() : "__invalid__";
+      if (paramProfile !== principalProfile) {
+        return {
+          valid: false,
+          reason: `INVALID_BOT_PROFILE_ID: 認証済み Bot Profile ID (${principalProfile}) とパラメータ botProfileId (${String(params.botProfileId)}) が一致しません。`,
+        };
+      }
     }
 
     const nowMs = this.nowMsProvider();
@@ -744,7 +803,10 @@ export class LocalFoundryV2Engine {
           trustScore: Number(params.trustScore ?? 90),
           sanctionsStatus: String(params.sanctionsStatus ?? "unverified-self-declared"),
           exportControlTier: String(params.exportControlTier ?? "self-declared-unverified"),
-          certificationsCsv: String(params.certificationsCsv ?? "ISO-9001"),
+          certificationsCsv:
+            typeof params.certificationsCsv === "string"
+              ? params.certificationsCsv.trim()
+              : "",
           responseRatePct: Number(params.responseRatePct ?? 95),
           onTimeDeliveryPct: Number(params.onTimeDeliveryPct ?? 95),
           yearsActive: Number(params.yearsActive ?? 5),
@@ -1092,7 +1154,7 @@ export class LocalFoundryV2Engine {
       }
 
       case "record-audit": {
-        const auditId = String(params.auditId ?? this.nextId("audit"));
+        const auditId = this.nextUniqueAuditId();
         const opId = String(params.operationId ?? this.nextId("op"));
         this.tables.TsukuruAuditRecord.unshift({
           auditId,
@@ -1409,7 +1471,7 @@ export class LocalFoundryV2Engine {
         };
       }
 
-      const resolvedPrincipal = this.resolvePrincipalForAudit(params, principal);
+      const resolvedPrincipal = this.resolvePrincipalForAudit(principal);
       const applied = this.applyMutation(canonical, params, resolvedPrincipal);
       const opId = explicitOpId || this.nextId("op");
       this.seenOperations.add(opId);
@@ -1417,7 +1479,7 @@ export class LocalFoundryV2Engine {
       if (canonical !== "record-audit") {
         const recordedAt = new Date(this.nowMsProvider()).toISOString();
         this.tables.TsukuruAuditRecord.unshift({
-          auditId: this.nextId("audit"),
+          auditId: this.nextUniqueAuditId(),
           actionApiName: canonical,
           targetObjectType: applied.targetType,
           targetId: applied.targetId,

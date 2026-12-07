@@ -54,10 +54,10 @@ pub fn validate_loopback_url(raw_url: &str) -> Result<String, GateViolation> {
     Ok(format!("http://{after_scheme}"))
 }
 
-/// Rejects plaintext secrets/PEM keys and requires a `kagitaba://<vault>/<key>` reference URI.
+/// Rejects plaintext secrets/PEM keys and requires an exact `kagitaba://<vault>/<key>` reference URI
+/// with no leading, trailing, or embedded whitespace.
 pub fn validate_kagitaba_ref(raw_ref: &str) -> Result<(), GateViolation> {
-    let trimmed = raw_ref.trim();
-    let upper = trimmed.to_ascii_uppercase();
+    let upper = raw_ref.to_ascii_uppercase();
     let pem_private = concat!("BEGIN ", "PRIVATE KEY");
     let pem_rsa = concat!("BEGIN RSA ", "PRIVATE KEY");
     let pem_ec = concat!("BEGIN EC ", "PRIVATE KEY");
@@ -65,30 +65,36 @@ pub fn validate_kagitaba_ref(raw_ref: &str) -> Result<(), GateViolation> {
         || upper.contains(pem_rsa)
         || upper.contains(pem_ec)
         || upper.contains("PASSWORD=")
-        || trimmed.contains('\n')
-        || trimmed.contains('\r')
+        || raw_ref.contains('\n')
+        || raw_ref.contains('\r')
     {
         return Err(GateViolation::new(
             "SECRET_MATERIAL_FORBIDDEN",
             "Raw private keys or plaintext passwords must never be stored; pass a kagitaba:// reference only.",
         ));
     }
-    let Some(rest) = trimmed.strip_prefix("kagitaba://") else {
+    if raw_ref.is_empty()
+        || raw_ref != raw_ref.trim()
+        || raw_ref.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
         return Err(GateViolation::new(
             "INVALID_KAGITABA_REF",
-            format!("Secret reference must start with kagitaba://, got '{trimmed}'"),
+            format!("Kagitaba reference must be exact kagitaba://<vault>/<key> without whitespace, got '{raw_ref}'"),
+        ));
+    }
+    let Some(rest) = raw_ref.strip_prefix("kagitaba://") else {
+        return Err(GateViolation::new(
+            "INVALID_KAGITABA_REF",
+            format!("Secret reference must start with kagitaba://, got '{raw_ref}'"),
         ));
     };
     let mut parts = rest.split('/');
     let vault = parts.next().unwrap_or("");
     let key = parts.next().unwrap_or("");
-    if vault.is_empty()
-        || key.is_empty()
-        || rest.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
+    if vault.is_empty() || key.is_empty() {
         return Err(GateViolation::new(
             "INVALID_KAGITABA_REF",
-            format!("Kagitaba reference must be kagitaba://<vault>/<key>, got '{trimmed}'"),
+            format!("Kagitaba reference must be kagitaba://<vault>/<key>, got '{raw_ref}'"),
         ));
     }
     Ok(())
@@ -195,17 +201,116 @@ pub fn validate_supplier_sanctions(sanctions_status: &str) -> Result<(), GateVio
     Ok(())
 }
 
+pub fn is_known_action_api_name(action_api_name: &str) -> bool {
+    matches!(
+        action_api_name,
+        "register-supplier"
+            | "registerSupplier"
+            | "register-factory-facility"
+            | "registerFactoryFacility"
+            | "publish-catalog-listing"
+            | "publishCatalogListing"
+            | "create-rfq-inquiry"
+            | "createRfqInquiry"
+            | "attach-design-artifact"
+            | "attachDesignArtifact"
+            | "submit-supplier-quote"
+            | "submitSupplierQuote"
+            | "place-purchase-order"
+            | "placePurchaseOrder"
+            | "request-product-sample"
+            | "requestProductSample"
+            | "record-quality-inspection"
+            | "recordQualityInspection"
+            | "upsert-shipment"
+            | "upsertShipment"
+            | "manage-trade-assurance"
+            | "manageTradeAssurance"
+            | "create-bot-draft"
+            | "createBotDraft"
+            | "record-audit"
+            | "recordAudit"
+            | "publish-rfq-inquiry"
+            | "publishRfqInquiry"
+            | "withdraw-supplier-quote"
+            | "withdrawSupplierQuote"
+            | "award-supplier-quote"
+            | "awardSupplierQuote"
+            | "cancel-rfq-inquiry"
+            | "cancelRfqInquiry"
+            | "update-sample-evaluation"
+            | "updateSampleEvaluation"
+            | "update-production-progress"
+            | "updateProductionProgress"
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostPathClass<'a> {
+    ReadOnlyQuery,
+    RecognizedAction(&'a str),
+    UnclassifiedWrite,
+}
+
 pub fn extract_action_api_name(path: &str) -> Option<&str> {
     let without_query = path.split('?').next().unwrap_or(path);
     let parts: Vec<&str> = without_query
         .split('/')
         .filter(|segment| !segment.is_empty())
         .collect();
-    if parts.len() >= 7 && parts[4] == "actions" && parts[6] == "apply" {
+    if parts.len() == 7
+        && parts[0] == "api"
+        && parts[1] == "v2"
+        && parts[2] == "ontologies"
+        && !parts[3].is_empty()
+        && parts[4] == "actions"
+        && !parts[5].is_empty()
+        && parts[6] == "apply"
+    {
         Some(parts[5])
     } else {
         None
     }
+}
+
+pub fn classify_post_path(path: &str) -> PostPathClass<'_> {
+    let without_query = path.split('?').next().unwrap_or(path);
+    let parts: Vec<&str> = without_query
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+
+    if parts.len() < 5
+        || parts[0] != "api"
+        || parts[1] != "v2"
+        || parts[2] != "ontologies"
+        || parts[3].is_empty()
+    {
+        return PostPathClass::UnclassifiedWrite;
+    }
+
+    // Recognized read-only OSDK v2 query POST endpoints used by @osdk/client.
+    if parts.len() == 7
+        && parts[4] == "objects"
+        && !parts[5].is_empty()
+        && matches!(parts[6], "search" | "aggregate" | "count")
+    {
+        return PostPathClass::ReadOnlyQuery;
+    }
+    if parts.len() == 6
+        && parts[4] == "objectSets"
+        && matches!(parts[5], "loadObjects" | "aggregate")
+    {
+        return PostPathClass::ReadOnlyQuery;
+    }
+
+    if let Some(action_name) = extract_action_api_name(path) {
+        if is_known_action_api_name(action_name) {
+            return PostPathClass::RecognizedAction(action_name);
+        }
+    }
+
+    PostPathClass::UnclassifiedWrite
 }
 
 pub fn is_live_trade_mutation_action(action_api_name: &str) -> bool {
@@ -265,6 +370,19 @@ mod tests {
         let dynamic_pem = concat!("-----BEGIN ", "PRIVATE KEY-----\nMII...");
         assert!(validate_kagitaba_ref(dynamic_pem).is_err());
         assert!(validate_kagitaba_ref("plain-secret-value").is_err());
+        for padded in [
+            " kagitaba://buyer-self-vault/payment-intent-1 ",
+            "kagitaba://buyer-self-vault/payment-intent-1 ",
+            " kagitaba://buyer-self-vault/payment-intent-1",
+            "\tkagitaba://buyer-self-vault/payment-intent-1",
+            "",
+        ] {
+            assert_eq!(
+                validate_kagitaba_ref(padded).unwrap_err().code,
+                "INVALID_KAGITABA_REF",
+                "padded={padded:?}"
+            );
+        }
     }
 
     #[test]
@@ -326,6 +444,48 @@ mod tests {
         assert_eq!(
             extract_action_api_name("/api/v2/ontologies/ri.test/objects/TsukuruRfqInquiry"),
             None
+        );
+        assert_eq!(
+            extract_action_api_name(
+                "/api/v2/ontologies/ri.test/actions/manage-trade-assurance/apply/extra"
+            ),
+            None
+        );
+        assert_eq!(
+            classify_post_path("/api/v2/ontologies/ri.test/objects/TsukuruRfqInquiry/search"),
+            PostPathClass::ReadOnlyQuery
+        );
+        assert_eq!(
+            classify_post_path("/api/v2/ontologies/ri.test/objects/TsukuruRfqInquiry/aggregate"),
+            PostPathClass::ReadOnlyQuery
+        );
+        assert_eq!(
+            classify_post_path("/api/v2/ontologies/ri.test/objects/TsukuruRfqInquiry/count"),
+            PostPathClass::ReadOnlyQuery
+        );
+        assert_eq!(
+            classify_post_path("/api/v2/ontologies/ri.test/objectSets/loadObjects"),
+            PostPathClass::ReadOnlyQuery
+        );
+        assert_eq!(
+            classify_post_path("/api/v2/ontologies/ri.test/objectSets/aggregate"),
+            PostPathClass::ReadOnlyQuery
+        );
+        assert_eq!(
+            classify_post_path("/api/v2/ontologies/ri.test/actions/register-supplier/apply"),
+            PostPathClass::RecognizedAction("register-supplier")
+        );
+        assert_eq!(
+            classify_post_path("/api/v2/ontologies/ri.test/actions/unknown-action/apply"),
+            PostPathClass::UnclassifiedWrite
+        );
+        assert_eq!(
+            classify_post_path("/api/v2/ontologies/ri.test/actions/applyBatch"),
+            PostPathClass::UnclassifiedWrite
+        );
+        assert_eq!(
+            classify_post_path("/api/v2/ontologies/ri.test/objects/TsukuruSupplier"),
+            PostPathClass::UnclassifiedWrite
         );
 
         assert!(validate_live_trade_wire("manage-trade-assurance", false).is_err());

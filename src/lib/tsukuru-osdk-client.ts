@@ -6,6 +6,10 @@ import { isTauriHostAvailable, tauriOsdkProxy } from "./tauri-ipc";
 export const DEFAULT_TSUKURU_OSDK_URL = "http://127.0.0.1:8788";
 export const DEFAULT_TSUKURU_ONTOLOGY_RID = "ri.ontology.yataverse.ontology.tsukuru";
 
+/**
+ * Test-only human principal fixture for isolated non-Tauri unit/UI tests (`preferTauriBridge: false`).
+ * MUST NOT be used in `src/main.tsx` or product native Tauri execution paths.
+ */
 export const DEFAULT_HUMAN_PRINCIPAL: AuthenticatedActorPrincipal = {
   actorKind: "human",
   actorId: "did:web:awai.network",
@@ -64,6 +68,66 @@ function isMutatingActionRequest(method: string, pathname: string, parsedBody: u
   return mode !== "VALIDATE_ONLY";
 }
 
+function validateHostAuthorizedPrincipal(
+  raw: unknown,
+): AuthenticatedActorPrincipal | null {
+  if (!raw || typeof raw !== "object") {
+    return null;
+  }
+  const candidate = raw as {
+    actorKind?: unknown;
+    actorId?: unknown;
+    botProfileId?: unknown;
+  };
+  const actorKind =
+    typeof candidate.actorKind === "string" ? candidate.actorKind.trim() : "";
+  const actorId =
+    typeof candidate.actorId === "string" ? candidate.actorId.trim() : "";
+  if ((actorKind !== "human" && actorKind !== "ai-agent") || !actorId) {
+    return null;
+  }
+  const botProfileId =
+    typeof candidate.botProfileId === "string" && candidate.botProfileId.trim().length > 0
+      ? candidate.botProfileId.trim()
+      : undefined;
+  if (actorKind === "ai-agent") {
+    if (botProfileId !== CANONICAL_BOT_PROFILE_ID) {
+      return null;
+    }
+  } else if (botProfileId !== undefined) {
+    return null;
+  }
+  return {
+    actorKind,
+    actorId,
+    botProfileId,
+  };
+}
+
+function buildLocalInitWithPrincipal(
+  input: Parameters<typeof fetch>[0],
+  init: RequestInit | undefined,
+  principal: AuthenticatedActorPrincipal | undefined,
+): RequestInit {
+  const reqHeaders = new Headers(input instanceof Request ? input.headers : undefined);
+  if (init?.headers) {
+    new Headers(init.headers).forEach((value, key) => {
+      reqHeaders.set(key, value);
+    });
+  }
+  reqHeaders.delete("X-Tsukuru-Actor-Kind");
+  reqHeaders.delete("X-Tsukuru-Actor-Id");
+  reqHeaders.delete("X-Tsukuru-Bot-Profile-Id");
+  if (principal) {
+    reqHeaders.set("X-Tsukuru-Actor-Kind", principal.actorKind);
+    reqHeaders.set("X-Tsukuru-Actor-Id", principal.actorId);
+    if (principal.botProfileId !== undefined) {
+      reqHeaders.set("X-Tsukuru-Bot-Profile-Id", principal.botProfileId);
+    }
+  }
+  return { ...init, headers: reqHeaders };
+}
+
 export function createTsukuruOsdkClient(options?: {
   baseUrl?: string;
   ontologyRid?: string;
@@ -77,13 +141,16 @@ export function createTsukuruOsdkClient(options?: {
   const baseUrl = options?.baseUrl ?? DEFAULT_TSUKURU_OSDK_URL;
   const ontologyRid = options?.ontologyRid ?? DEFAULT_TSUKURU_ONTOLOGY_RID;
   const localFetch = engine.createFetch();
+  const allowDirectInprocessFallback = options?.preferTauriBridge === false;
   const routeListeners = new Set<() => void>();
 
   let routeState: TsukuruRouteState = {
-    route: "local-inprocess",
-    fallbackReason: isTauriHostAvailable()
-      ? null
-      : "ブラウザ / テストモード (インプロセス Foundry v2)",
+    route: allowDirectInprocessFallback ? "local-inprocess" : "yataverse-loopback",
+    fallbackReason: allowDirectInprocessFallback
+      ? "テスト専用インプロセス Foundry v2 (preferTauriBridge=false)"
+      : isTauriHostAvailable()
+        ? null
+        : "Tauri ホストブリッジ未検出 (fail-closed)",
   };
 
   const updateRoute = (next: TsukuruRouteState) => {
@@ -111,20 +178,7 @@ export function createTsukuruOsdkClient(options?: {
       const actionName = extractActionNameFromPath(url.pathname);
       const liveWireEnabled = options?.liveTradeWireEnabled ?? false;
       const principal = options?.principal;
-      const reqHeaders = new Headers(input instanceof Request ? input.headers : undefined);
-      if (init?.headers) {
-        new Headers(init.headers).forEach((value, key) => {
-          reqHeaders.set(key, value);
-        });
-      }
-      if (principal) {
-        reqHeaders.set("X-Tsukuru-Actor-Kind", principal.actorKind);
-        reqHeaders.set("X-Tsukuru-Actor-Id", principal.actorId);
-        if (principal.botProfileId !== undefined) {
-          reqHeaders.set("X-Tsukuru-Bot-Profile-Id", principal.botProfileId);
-        }
-      }
-      const localInit: RequestInit = { ...init, headers: reqHeaders };
+      const localInit = buildLocalInitWithPrincipal(input, init, principal);
 
       if (
         isMutating &&
@@ -139,39 +193,69 @@ export function createTsukuruOsdkClient(options?: {
         );
       }
 
-      // On desktop (and tests), requests explicitly bound to local-inprocess must run
-      // directly against LocalFoundryV2Engine rather than hitting the 501 Rust placeholder store.
-      if (boundRoute === "local-inprocess") {
-        return localFetch(input, localInit);
-      }
-
-      if (boundRoute === "yataverse-loopback") {
-        if (!useTauri) {
+      if (allowDirectInprocessFallback) {
+        if (boundRoute === "yataverse-loopback") {
           throw new Error(
             "ROUTE_UNAVAILABLE_FAIL_CLOSED: yataverse-loopback 接続が利用できないため別経路への書き込みを中止しました。",
           );
         }
-        if (routeState.route !== "yataverse-loopback" && routeState.fallbackReason !== null) {
-          throw new Error(
-            `ROUTE_MISMATCH_FAIL_CLOSED: 現在の接続先 (${routeState.route}) は要求経路 (${boundRoute}) と一致しないため送信前に中止しました (${routeState.fallbackReason})。`,
-          );
-        }
-      }
-
-      if (!useTauri) {
         return localFetch(input, localInit);
       }
 
+      if (!useTauri) {
+        throw new Error(
+          "ROUTE_UNAVAILABLE_FAIL_CLOSED: Tauri ネイティブホストブリッジが利用できないため処理を中止しました（ローカルフォールバック禁止）。",
+        );
+      }
+
+      if (
+        boundRoute === "yataverse-loopback" &&
+        routeState.route !== "yataverse-loopback" &&
+        routeState.fallbackReason !== null
+      ) {
+        throw new Error(
+          `ROUTE_MISMATCH_FAIL_CLOSED: 現在の接続先 (${routeState.route}) は要求経路 (${boundRoute}) と一致しないため送信前に中止しました (${routeState.fallbackReason})。`,
+        );
+      }
+
+      // On native Tauri hosts, EVERY route (including bound local-inprocess) MUST traverse
+      // Rust host authentication and authorization before any local TS engine delegation.
       try {
         const proxied = await tauriOsdkProxy({
           method,
           path: `${url.pathname}${url.search}`,
           body: parsedBody,
           expectedRoute: boundRoute ?? undefined,
-          actorKind: principal?.actorKind,
-          actorId: principal?.actorId,
-          botProfileId: principal?.botProfileId,
+          ...(principal
+            ? {
+                actorKind: principal.actorKind,
+                actorId: principal.actorId,
+                ...(principal.botProfileId !== undefined
+                  ? { botProfileId: principal.botProfileId }
+                  : {}),
+              }
+            : {}),
         });
+
+        // Fail closed immediately on 5xx (other than authorized 501 local-inprocess delegation)
+        // so @osdk/client never retries blocked redirects or unavailable loopback paths, and
+        // never falls back to LocalFoundryV2Engine.
+        if (proxied.status >= 500 && proxied.status !== 501) {
+          const errBody = proxied.body as { errorCode?: string; message?: string } | undefined;
+          const code = errBody?.errorCode ?? `HTTP_${proxied.status}`;
+          const msg =
+            errBody?.message ?? proxied.fallbackReason ?? `Rust host returned HTTP ${proxied.status}`;
+          throw new Error(msg.startsWith(code) ? msg : `${code}: ${msg}`);
+        }
+
+        // Never fall back to localFetch on 400/403 or any 4xx error from the Rust host.
+        if (proxied.status >= 400 && proxied.status !== 501) {
+          return new Response(JSON.stringify(proxied.body), {
+            status: proxied.status,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+
         const actualRoute: TsukuruRoute =
           proxied.route === "yataverse-loopback" ? "yataverse-loopback" : "local-inprocess";
 
@@ -182,17 +266,40 @@ export function createTsukuruOsdkClient(options?: {
         }
 
         if (
-          boundRoute === null &&
-          !isMutating &&
+          proxied.status === 501 &&
           actualRoute === "local-inprocess" &&
-          proxied.status === 501
+          boundRoute !== "yataverse-loopback"
         ) {
-          updateRoute({
-            route: "local-inprocess",
-            fallbackReason:
-              proxied.fallbackReason ?? "ループバック未接続のためローカル Foundry v2 を使用",
-          });
-          return localFetch(input, localInit);
+          const hostAuthorizedPrincipal = validateHostAuthorizedPrincipal(
+            proxied.authorizedPrincipal,
+          );
+          if (!hostAuthorizedPrincipal) {
+            return new Response(
+              JSON.stringify({
+                errorName: "MISSING_ACTOR_PRINCIPAL",
+                errorCode: "MISSING_ACTOR_PRINCIPAL",
+                message:
+                  "MISSING_ACTOR_PRINCIPAL: Rust host did not provide a verified authorizedPrincipal for local-inprocess delegation.",
+              }),
+              {
+                status: 403,
+                headers: { "Content-Type": "application/json" },
+              },
+            );
+          }
+          if (boundRoute === null) {
+            updateRoute({
+              route: "local-inprocess",
+              fallbackReason:
+                proxied.fallbackReason ?? "ループバック未接続のためローカル Foundry v2 を使用",
+            });
+          }
+          const hostAuthorizedInit = buildLocalInitWithPrincipal(
+            input,
+            init,
+            hostAuthorizedPrincipal,
+          );
+          return localFetch(input, hostAuthorizedInit);
         }
 
         if (proxied.status < 500) {
@@ -207,16 +314,9 @@ export function createTsukuruOsdkClient(options?: {
           headers: { "Content-Type": "application/json" },
         });
       } catch (error) {
-        if (boundRoute === "yataverse-loopback" || isMutating) {
-          throw error instanceof Error
-            ? error
-            : new Error(`ROUTE_UNAVAILABLE_FAIL_CLOSED: ${String(error)}`);
-        }
-        updateRoute({
-          route: "local-inprocess",
-          fallbackReason: error instanceof Error ? error.message : String(error),
-        });
-        return localFetch(input, localInit);
+        throw error instanceof Error
+          ? error
+          : new Error(`ROUTE_UNAVAILABLE_FAIL_CLOSED: ${String(error)}`);
       }
     };
   };

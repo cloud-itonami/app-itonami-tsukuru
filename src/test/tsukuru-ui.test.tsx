@@ -33,11 +33,21 @@ describe("Tsukuru B2B Procurement Draft & Comparison UI + OSDK Action Confirmati
     });
     expect(disclosureBanner).toHaveTextContent(/運営者は売買の当事者ではなく/);
     expect(disclosureBanner).toHaveTextContent(/架空のデモ/);
+    const internalLegalTicket = new RegExp(["Legal", "#480"].join(" "), "i");
+    const internalLinearTickets = new RegExp(
+      [["AWAI", "3246"].join("-"), ["AWAI", "3315"].join("-")].join("|"),
+      "i",
+    );
     expect(disclosureBanner).toHaveTextContent(
       /当社は資金・USDC・秘密鍵を預からず支払を保証しません/,
     );
+    expect(disclosureBanner).toHaveTextContent(
+      /運営主体: Awai Network LLC（米国デラウェア州法人、日本語国内問い合わせ窓口は公開前に掲載予定）。/,
+    );
+    expect(disclosureBanner).not.toHaveTextContent(internalLegalTicket);
     expect(screen.getAllByText(/未審査／自己申告/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/自己申告・未検証/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/参考値・自己申告/).length).toBeGreaterThan(0);
     expect(screen.getByText(/法的判断ではありません/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "ダークテーマへ切替" }));
@@ -59,6 +69,11 @@ describe("Tsukuru B2B Procurement Draft & Comparison UI + OSDK Action Confirmati
     expect(
       screen.getByText(/利用規約・仲介者境界（ISIC 4610）・資金決済・制裁\/輸出管理・運営主体/),
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /運営主体は Awai Network LLC（米国デラウェア州法人、日本語国内問い合わせ窓口は公開前に掲載予定）です。/,
+      ),
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: "OSDK オントロジー・監査" }));
     expect(screen.getByText(/13 Objects \/ 15 Links \/ 19 Actions/)).toBeInTheDocument();
@@ -67,6 +82,8 @@ describe("Tsukuru B2B Procurement Draft & Comparison UI + OSDK Action Confirmati
     expect(bodyText).not.toMatch(
       /Alibaba|Trade Assurance|Verified Supplier|Gold Supplier|ear-low-risk/i,
     );
+    expect(bodyText).not.toMatch(internalLegalTicket);
+    expect(bodyText).not.toMatch(internalLinearTickets);
   });
 
   it("filters wholesale catalog listings interactively by search text and fulfillment mode", async () => {

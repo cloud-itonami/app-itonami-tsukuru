@@ -271,22 +271,27 @@ export function validateActorActionBoundary(
 }
 
 export function validateKagitabaRef(raw: unknown): ValidationResult {
-  const value = String(raw ?? "").trim();
-  const upper = value.toUpperCase();
+  if (typeof raw !== "string") {
+    return {
+      valid: false,
+      reason: `INVALID_KAGITABA_REF: kagitaba://<vault>/<key> 形式の文字列が必須です (${String(raw)})`,
+    };
+  }
+  const upper = raw.toUpperCase();
   if (
     PEM_HEADERS.some((header) => upper.includes(header)) ||
     upper.includes("PASSWORD=") ||
-    /[\r\n]/.test(value)
+    /[\r\n]/.test(raw)
   ) {
     return {
       valid: false,
       reason: "SECRET_MATERIAL_FORBIDDEN: 秘密鍵や平文認証情報は保持禁止です。kagitaba://<vault>/<key> のみ指定してください。",
     };
   }
-  if (!/^kagitaba:\/\/[a-zA-Z0-9._-]+\/[a-zA-Z0-9._/-]+$/.test(value)) {
+  if (raw !== raw.trim() || !/^kagitaba:\/\/[a-zA-Z0-9._-]+\/[a-zA-Z0-9._/-]+$/.test(raw)) {
     return {
       valid: false,
-      reason: `INVALID_KAGITABA_REF: kagitaba://<vault>/<key> 形式が必須です (${value})`,
+      reason: `INVALID_KAGITABA_REF: 前後空白を含まない厳密な kagitaba://<vault>/<key> 形式が必須です (${raw})`,
     };
   }
   return { valid: true };
