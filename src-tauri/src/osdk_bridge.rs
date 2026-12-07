@@ -44,8 +44,9 @@ pub struct AuthenticatedHostPrincipal {
     pub bot_profile_id: Option<String>,
 }
 
+#[cfg(test)]
 impl AuthenticatedHostPrincipal {
-    pub fn desktop_human() -> Self {
+    pub fn test_human() -> Self {
         Self {
             actor_kind: "human".to_string(),
             actor_id: "did:web:awai.network".to_string(),
@@ -53,7 +54,7 @@ impl AuthenticatedHostPrincipal {
         }
     }
 
-    pub fn canonical_bot() -> Self {
+    pub fn test_bot() -> Self {
         Self {
             actor_kind: "ai-agent".to_string(),
             actor_id: gate::CANONICAL_BOT_PROFILE_ID.to_string(),
@@ -74,67 +75,6 @@ impl AuthenticatedHostPrincipal {
     }
 }
 
-/// Rust-only proof produced by `HostAuthVerifier` after validating a trusted host
-/// authentication assertion. Frontend JS cannot forge or self-assert this type.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VerifiedHostAuthProof {
-    principal: AuthenticatedHostPrincipal,
-    issued_by: String,
-}
-
-impl VerifiedHostAuthProof {
-    pub fn principal(&self) -> &AuthenticatedHostPrincipal {
-        &self.principal
-    }
-
-    pub fn issued_by(&self) -> &str {
-        &self.issued_by
-    }
-}
-
-/// Trusted host-side authenticator that validates and issues `VerifiedHostAuthProof`
-/// values for binding into `OsdkBridge`.
-pub struct HostAuthVerifier;
-
-impl HostAuthVerifier {
-    pub fn verify_session(
-        issued_by: &str,
-        actor_kind: &str,
-        actor_id: &str,
-        bot_profile_id: Option<&str>,
-    ) -> Result<VerifiedHostAuthProof, gate::GateViolation> {
-        let Some(issuer) = OsdkBridge::validate_header_value(Some(issued_by), "issuedBy")? else {
-            return Err(gate::GateViolation::new(
-                "MISSING_ACTOR_PRINCIPAL",
-                "Host authentication issuer must not be empty.",
-            ));
-        };
-        let principal = OsdkBridge::validate_principal_fields(&AuthenticatedHostPrincipal {
-            actor_kind: actor_kind.to_string(),
-            actor_id: actor_id.to_string(),
-            bot_profile_id: bot_profile_id.map(str::to_string),
-        })?;
-        Ok(VerifiedHostAuthProof {
-            principal,
-            issued_by: issuer.to_string(),
-        })
-    }
-
-    pub fn verify_desktop_human_session(
-        issued_by: &str,
-        actor_id: &str,
-    ) -> Result<VerifiedHostAuthProof, gate::GateViolation> {
-        Self::verify_session(issued_by, "human", actor_id, None)
-    }
-
-    pub fn verify_canonical_bot_session(
-        issued_by: &str,
-        bot_profile_id: &str,
-    ) -> Result<VerifiedHostAuthProof, gate::GateViolation> {
-        Self::verify_session(issued_by, "ai-agent", bot_profile_id, Some(bot_profile_id))
-    }
-}
-
 pub struct OsdkBridge {
     loopback_url: String,
     live_trade_wire_enabled: bool,
@@ -143,7 +83,9 @@ pub struct OsdkBridge {
 
 impl Default for OsdkBridge {
     fn default() -> Self {
-        // Startup MUST begin unauthenticated; binding requires Rust-side trusted host verification.
+        // Startup MUST begin unauthenticated; protected native IPC fails closed
+        // with 403 MISSING_ACTOR_PRINCIPAL until a verified host-session provider
+        // is wired in the follow-up AWAI-4003 PR.
         Self {
             loopback_url: "http://127.0.0.1:8788".to_string(),
             live_trade_wire_enabled: false,
@@ -157,7 +99,18 @@ impl OsdkBridge {
         Self::unauthenticated(loopback_url)
     }
 
-    pub fn with_principal(
+    pub fn unauthenticated(loopback_url: &str) -> Result<Self, String> {
+        let validated = gate::validate_loopback_url(loopback_url)
+            .map_err(|e| format!("{}: {}", e.code, e.message))?;
+        Ok(Self {
+            loopback_url: validated,
+            live_trade_wire_enabled: false,
+            host_principal: RwLock::new(None),
+        })
+    }
+
+    #[cfg(test)]
+    pub fn with_test_host_principal(
         loopback_url: &str,
         host_principal: Option<AuthenticatedHostPrincipal>,
     ) -> Result<Self, String> {
@@ -170,52 +123,20 @@ impl OsdkBridge {
         })
     }
 
-    pub fn with_verified_principal(
-        loopback_url: &str,
-        proof: &VerifiedHostAuthProof,
-    ) -> Result<Self, String> {
-        let bridge = Self::unauthenticated(loopback_url)?;
-        bridge
-            .bind_verified_host_principal(proof)
-            .map_err(|e| format!("{}: {}", e.code, e.message))?;
-        Ok(bridge)
-    }
-
-    pub fn for_human(loopback_url: &str) -> Result<Self, String> {
-        let proof = HostAuthVerifier::verify_desktop_human_session(
-            "trusted-host-session",
-            "did:web:awai.network",
-        )
-        .map_err(|e| format!("{}: {}", e.code, e.message))?;
-        Self::with_verified_principal(loopback_url, &proof)
-    }
-
-    pub fn for_bot(loopback_url: &str) -> Result<Self, String> {
-        let proof = HostAuthVerifier::verify_canonical_bot_session(
-            "trusted-host-session",
-            gate::CANONICAL_BOT_PROFILE_ID,
-        )
-        .map_err(|e| format!("{}: {}", e.code, e.message))?;
-        Self::with_verified_principal(loopback_url, &proof)
-    }
-
-    pub fn unauthenticated(loopback_url: &str) -> Result<Self, String> {
-        Self::with_principal(loopback_url, None)
-    }
-
-    pub fn bind_verified_host_principal(
-        &self,
-        proof: &VerifiedHostAuthProof,
-    ) -> Result<AuthenticatedHostPrincipal, gate::GateViolation> {
-        let validated = Self::validate_principal_fields(&proof.principal)?;
+    #[cfg(test)]
+    pub fn set_test_host_principal(&self, host_principal: Option<AuthenticatedHostPrincipal>) {
         let mut guard = self.host_principal.write().unwrap_or_else(|e| e.into_inner());
-        *guard = Some(validated.clone());
-        Ok(validated)
+        *guard = host_principal;
     }
 
-    pub fn clear_host_principal(&self) {
-        let mut guard = self.host_principal.write().unwrap_or_else(|e| e.into_inner());
-        *guard = None;
+    #[cfg(test)]
+    pub fn test_human(loopback_url: &str) -> Result<Self, String> {
+        Self::with_test_host_principal(loopback_url, Some(AuthenticatedHostPrincipal::test_human()))
+    }
+
+    #[cfg(test)]
+    pub fn test_bot(loopback_url: &str) -> Result<Self, String> {
+        Self::with_test_host_principal(loopback_url, Some(AuthenticatedHostPrincipal::test_bot()))
     }
 
     pub fn host_principal(&self) -> Option<AuthenticatedHostPrincipal> {
@@ -916,8 +837,8 @@ mod tests {
 
     #[test]
     fn fails_closed_on_mutating_writes_and_rejects_redirects() {
-        let bridge_down = OsdkBridge::for_human("http://127.0.0.1:9").unwrap();
-        let bridge_bot = OsdkBridge::for_bot("http://127.0.0.1:9").unwrap();
+        let bridge_down = OsdkBridge::test_human("http://127.0.0.1:9").unwrap();
+        let bridge_bot = OsdkBridge::test_bot("http://127.0.0.1:9").unwrap();
         let bridge_unauth = OsdkBridge::default();
         assert!(!bridge_unauth.is_authenticated());
         let store = TsukuruStore::in_memory();
@@ -1220,7 +1141,7 @@ mod tests {
                 );
             }
         });
-        let bridge_redir = OsdkBridge::for_human(&format!("http://{addr}")).unwrap();
+        let bridge_redir = OsdkBridge::test_human(&format!("http://{addr}")).unwrap();
         let redir_resp = bridge_redir.forward_or_fallback(
             &OsdkProxyRequest {
                 method: "GET".to_string(),
@@ -1241,7 +1162,7 @@ mod tests {
 
     #[test]
     fn torihiki_exact_match_enforced_in_validate_only_and_execute() {
-        let bridge_down = OsdkBridge::for_human("http://127.0.0.1:9").unwrap();
+        let bridge_down = OsdkBridge::test_human("http://127.0.0.1:9").unwrap();
         let store = TsukuruStore::in_memory();
 
         for invalid_params in [
@@ -1407,7 +1328,7 @@ mod tests {
 
     #[test]
     fn rejects_disallowed_methods_path_traversal_and_unclassified_posts() {
-        let bridge_down = OsdkBridge::for_human("http://127.0.0.1:9").unwrap();
+        let bridge_down = OsdkBridge::test_human("http://127.0.0.1:9").unwrap();
         let store = TsukuruStore::in_memory();
 
         for method in ["PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"] {
@@ -1554,7 +1475,7 @@ mod tests {
         assert_eq!(unauth_local_get.body["errorCode"], "MISSING_ACTOR_PRINCIPAL");
 
         // Mismatched IPC actor_kind, actor_id, bot_profile_id and JSON body parameters are rejected.
-        let human_bridge = OsdkBridge::for_human("http://127.0.0.1:9").unwrap();
+        let human_bridge = OsdkBridge::test_human("http://127.0.0.1:9").unwrap();
         let kind_mismatch = human_bridge.forward_or_fallback(
             &OsdkProxyRequest {
                 method: "GET".to_string(),
@@ -1638,7 +1559,7 @@ mod tests {
         );
 
         // Bot attempting human-only action on local-inprocess is blocked BEFORE store delegation.
-        let bot_bridge = OsdkBridge::for_bot("http://127.0.0.1:9").unwrap();
+        let bot_bridge = OsdkBridge::test_bot("http://127.0.0.1:9").unwrap();
         let bot_local_blocked = bot_bridge.forward_or_fallback(
             &OsdkProxyRequest {
                 method: "POST".to_string(),
@@ -1673,7 +1594,7 @@ mod tests {
             }
             captured
         });
-        let bot_loopback = OsdkBridge::for_bot(&format!("http://{addr}")).unwrap();
+        let bot_loopback = OsdkBridge::test_bot(&format!("http://{addr}")).unwrap();
         let ok_resp = bot_loopback.forward_or_fallback(
             &OsdkProxyRequest {
                 method: "GET".to_string(),

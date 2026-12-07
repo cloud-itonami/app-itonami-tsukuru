@@ -6,6 +6,10 @@ import { isTauriHostAvailable, tauriOsdkProxy } from "./tauri-ipc";
 export const DEFAULT_TSUKURU_OSDK_URL = "http://127.0.0.1:8788";
 export const DEFAULT_TSUKURU_ONTOLOGY_RID = "ri.ontology.yataverse.ontology.tsukuru";
 
+/**
+ * Test-only human principal fixture for isolated non-Tauri unit/UI tests (`preferTauriBridge: false`).
+ * MUST NOT be used in `src/main.tsx` or product native Tauri execution paths.
+ */
 export const DEFAULT_HUMAN_PRINCIPAL: AuthenticatedActorPrincipal = {
   actorKind: "human",
   actorId: "did:web:awai.network",
@@ -137,13 +141,16 @@ export function createTsukuruOsdkClient(options?: {
   const baseUrl = options?.baseUrl ?? DEFAULT_TSUKURU_OSDK_URL;
   const ontologyRid = options?.ontologyRid ?? DEFAULT_TSUKURU_ONTOLOGY_RID;
   const localFetch = engine.createFetch();
+  const allowDirectInprocessFallback = options?.preferTauriBridge === false;
   const routeListeners = new Set<() => void>();
 
   let routeState: TsukuruRouteState = {
-    route: "local-inprocess",
-    fallbackReason: isTauriHostAvailable()
-      ? null
-      : "ブラウザ / テストモード (インプロセス Foundry v2)",
+    route: allowDirectInprocessFallback ? "local-inprocess" : "yataverse-loopback",
+    fallbackReason: allowDirectInprocessFallback
+      ? "テスト専用インプロセス Foundry v2 (preferTauriBridge=false)"
+      : isTauriHostAvailable()
+        ? null
+        : "Tauri ホストブリッジ未検出 (fail-closed)",
   };
 
   const updateRoute = (next: TsukuruRouteState) => {
@@ -186,13 +193,19 @@ export function createTsukuruOsdkClient(options?: {
         );
       }
 
-      if (!useTauri) {
+      if (allowDirectInprocessFallback) {
         if (boundRoute === "yataverse-loopback") {
           throw new Error(
             "ROUTE_UNAVAILABLE_FAIL_CLOSED: yataverse-loopback 接続が利用できないため別経路への書き込みを中止しました。",
           );
         }
         return localFetch(input, localInit);
+      }
+
+      if (!useTauri) {
+        throw new Error(
+          "ROUTE_UNAVAILABLE_FAIL_CLOSED: Tauri ネイティブホストブリッジが利用できないため処理を中止しました（ローカルフォールバック禁止）。",
+        );
       }
 
       if (
@@ -213,12 +226,29 @@ export function createTsukuruOsdkClient(options?: {
           path: `${url.pathname}${url.search}`,
           body: parsedBody,
           expectedRoute: boundRoute ?? undefined,
-          actorKind: principal?.actorKind,
-          actorId: principal?.actorId,
-          botProfileId: principal?.botProfileId,
+          ...(principal
+            ? {
+                actorKind: principal.actorKind,
+                actorId: principal.actorId,
+                ...(principal.botProfileId !== undefined
+                  ? { botProfileId: principal.botProfileId }
+                  : {}),
+              }
+            : {}),
         });
 
-        // Never fall back to localFetch on 400/403 or any non-501 error from the Rust host.
+        // Fail closed immediately on 5xx (other than authorized 501 local-inprocess delegation)
+        // so @osdk/client never retries blocked redirects or unavailable loopback paths, and
+        // never falls back to LocalFoundryV2Engine.
+        if (proxied.status >= 500 && proxied.status !== 501) {
+          const errBody = proxied.body as { errorCode?: string; message?: string } | undefined;
+          const code = errBody?.errorCode ?? `HTTP_${proxied.status}`;
+          const msg =
+            errBody?.message ?? proxied.fallbackReason ?? `Rust host returned HTTP ${proxied.status}`;
+          throw new Error(msg.startsWith(code) ? msg : `${code}: ${msg}`);
+        }
+
+        // Never fall back to localFetch on 400/403 or any 4xx error from the Rust host.
         if (proxied.status >= 400 && proxied.status !== 501) {
           return new Response(JSON.stringify(proxied.body), {
             status: proxied.status,

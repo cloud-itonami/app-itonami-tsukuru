@@ -1584,20 +1584,26 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
     ).toBe("ISO-9001,RoHS");
   });
 
-  it("16. requires native Tauri local-inprocess requests to pass Rust host auth & authorizedPrincipal verification", async () => {
+  it("16. omits caller principal on default native client and enforces strict Rust-parity IPC principal consistency", async () => {
     const originalTauri = window.__TAURI_INTERNALS__;
-    type MockHostMode =
-      | "unauthenticated"
-      | "principal-mismatch"
-      | "501-missing-principal"
-      | "authenticated";
-    let mode: MockHostMode = "unauthenticated";
-    const hostVerifiedPrincipal = {
-      actorKind: "human" as const,
-      actorId: "did:web:verified-host-human.awai.network",
+    type HostPrincipal = {
+      actorKind: "human" | "ai-agent";
+      actorId: string;
+      botProfileId?: string;
     };
 
-    const invokedPaths: string[] = [];
+    let hostPrincipal: HostPrincipal | null = null;
+    let omitAuthorizedPrincipalOn501 = false;
+    const seenRequests: Array<{
+      method: string;
+      path: string;
+      expectedRoute?: string;
+      actorKind?: string;
+      actorId?: string;
+      botProfileId?: string;
+    }> = [];
+
+    // Strict Rust-parity mock IPC matching src-tauri/src/osdk_bridge.rs rules.
     window.__TAURI_INTERNALS__ = {
       invoke: async <T,>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
         if (cmd !== "tsukuru_osdk_request") {
@@ -1607,58 +1613,95 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
           method: string;
           path: string;
           expectedRoute?: string;
+          actorKind?: string;
+          actorId?: string;
+          botProfileId?: string;
         };
-        invokedPaths.push(`${req.method} ${req.path} [${req.expectedRoute ?? "unbound"}]`);
+        seenRequests.push({
+          method: req.method,
+          path: req.path,
+          expectedRoute: req.expectedRoute,
+          actorKind: req.actorKind,
+          actorId: req.actorId,
+          botProfileId: req.botProfileId,
+        });
 
-        // Action metadata GET is allowed through when testing POST action responses for mismatch/501 cases,
-        // while unauthenticated rejects even metadata GETs fail-closed.
-        if (mode === "unauthenticated") {
+        if (!hostPrincipal) {
           return {
             status: 403,
             route: "yataverse-loopback",
             body: {
               errorName: "MISSING_ACTOR_PRINCIPAL",
               errorCode: "MISSING_ACTOR_PRINCIPAL",
-              message: "MISSING_ACTOR_PRINCIPAL: Host-authenticated actor principal is required.",
+              message:
+                "MISSING_ACTOR_PRINCIPAL: Host-authenticated actor principal is required before OSDK delegation or forwarding.",
             },
             fallbackReason: "MISSING_ACTOR_PRINCIPAL",
           } as T;
         }
-        if (req.method === "GET") {
-          return {
-            status: 501,
-            route: "local-inprocess",
-            body: { errorCode: "LOCAL_HOST_STORE_DELEGATED_TO_FRONTEND" },
-            fallbackReason: null,
-            authorizedPrincipal: hostVerifiedPrincipal,
-          } as T;
-        }
-        if (mode === "principal-mismatch") {
+
+        if (req.actorKind !== undefined && req.actorKind !== hostPrincipal.actorKind) {
           return {
             status: 403,
             route: "yataverse-loopback",
             body: {
               errorName: "ACTOR_PRINCIPAL_MISMATCH",
               errorCode: "ACTOR_PRINCIPAL_MISMATCH",
-              message: "ACTOR_PRINCIPAL_MISMATCH: Host principal mismatches caller principal.",
+              message: `ACTOR_PRINCIPAL_MISMATCH: Host actorKind '${hostPrincipal.actorKind}' mismatches caller actorKind '${req.actorKind}'`,
             },
             fallbackReason: "ACTOR_PRINCIPAL_MISMATCH",
           } as T;
         }
-        if (mode === "501-missing-principal") {
+        if (req.actorId !== undefined && req.actorId !== hostPrincipal.actorId) {
           return {
-            status: 501,
-            route: "local-inprocess",
-            body: { errorCode: "LOCAL_HOST_STORE_DELEGATED_TO_FRONTEND" },
-            fallbackReason: null,
+            status: 403,
+            route: "yataverse-loopback",
+            body: {
+              errorName: "ACTOR_PRINCIPAL_MISMATCH",
+              errorCode: "ACTOR_PRINCIPAL_MISMATCH",
+              message: `ACTOR_PRINCIPAL_MISMATCH: Host actorId '${hostPrincipal.actorId}' mismatches caller actorId '${req.actorId}'`,
+            },
+            fallbackReason: "ACTOR_PRINCIPAL_MISMATCH",
           } as T;
         }
+        if (req.botProfileId !== undefined && req.botProfileId !== hostPrincipal.botProfileId) {
+          return {
+            status: 403,
+            route: "yataverse-loopback",
+            body: {
+              errorName: "INVALID_BOT_PROFILE_ID",
+              errorCode: "INVALID_BOT_PROFILE_ID",
+              message: `INVALID_BOT_PROFILE_ID: Host botProfileId mismatches caller botProfileId '${req.botProfileId}'`,
+            },
+            fallbackReason: "INVALID_BOT_PROFILE_ID",
+          } as T;
+        }
+
+        if (
+          req.method === "POST" &&
+          req.path.includes("/actions/") &&
+          hostPrincipal.actorKind === "ai-agent" &&
+          !req.path.includes("/actions/create-bot-draft/apply") &&
+          !req.path.includes("/actions/createBotDraft/apply")
+        ) {
+          return {
+            status: 403,
+            route: "yataverse-loopback",
+            body: {
+              errorName: "BOT_MUTATION_FORBIDDEN",
+              errorCode: "BOT_MUTATION_FORBIDDEN",
+              message: `BOT_MUTATION_FORBIDDEN: ai-agent cannot execute '${req.path}'`,
+            },
+            fallbackReason: "BOT_MUTATION_FORBIDDEN",
+          } as T;
+        }
+
         return {
           status: 501,
           route: "local-inprocess",
           body: { errorCode: "LOCAL_HOST_STORE_DELEGATED_TO_FRONTEND" },
           fallbackReason: null,
-          authorizedPrincipal: hostVerifiedPrincipal,
+          ...(omitAuthorizedPrincipalOn501 ? {} : { authorizedPrincipal: hostPrincipal }),
         } as T;
       },
     };
@@ -1666,16 +1709,22 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
     try {
       const engine = new LocalFoundryV2Engine(undefined, () => FIXED_NOW_MS);
       const initialSupplierCount = engine.getSnapshot().TsukuruSupplier.length;
-      const bundle = createTsukuruOsdkClient({
+      const initialDraftCount = engine.getSnapshot().TsukuruBotDraft.length;
+
+      // Product entrypoint client (matches src/main.tsx): zero caller-asserted principal & no DEFAULT_HUMAN_PRINCIPAL.
+      const mainSource = readFileSync(join(process.cwd(), "src", "main.tsx"), "utf8");
+      expect(mainSource).not.toContain("DEFAULT_HUMAN_PRINCIPAL");
+      expect(mainSource).not.toMatch(/actorKind|actorId|botProfileId/);
+      expect(mainSource).toContain("createTsukuruOsdkClient()");
+
+      const nativeDefaultBundle = createTsukuruOsdkClient({
         engine,
-        preferTauriBridge: true,
-        principal: DEFAULT_HUMAN_PRINCIPAL,
       });
 
-      // (a) Unauthenticated Rust host -> fails closed with 403 MISSING_ACTOR_PRINCIPAL & 0 TS mutations.
-      mode = "unauthenticated";
+      // (1) Unauthenticated startup host (hostPrincipal = null) -> 403 MISSING_ACTOR_PRINCIPAL & 0 mutations.
+      hostPrincipal = null;
       await expect(
-        bundle.runWithBoundRoute("local-inprocess", (boundClient) =>
+        nativeDefaultBundle.runWithBoundRoute("local-inprocess", (boundClient) =>
           boundClient(registerSupplier).applyAction({
             supplierId: "did:web:unauth-native.jp",
             legalName: "Unauth Native",
@@ -1684,11 +1733,96 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
         ),
       ).rejects.toThrow(/MISSING_ACTOR_PRINCIPAL/);
       expect(engine.getSnapshot().TsukuruSupplier.length).toBe(initialSupplierCount);
+      expect(seenRequests.length).toBeGreaterThan(0);
+      for (const req of seenRequests) {
+        expect(req.actorKind).toBeUndefined();
+        expect(req.actorId).toBeUndefined();
+        expect(req.botProfileId).toBeUndefined();
+      }
 
-      // (b) Principal mismatch -> fails closed with 403 ACTOR_PRINCIPAL_MISMATCH & 0 TS mutations.
-      mode = "principal-mismatch";
+      // (2) Host-authenticated DIFFERENT human DID (NOT did:web:awai.network):
+      //     default native client omits caller principal headers, delegates with host-returned DID,
+      //     succeeds, and records audit under did:web:buyer.example.jp.
+      seenRequests.length = 0;
+      hostPrincipal = {
+        actorKind: "human",
+        actorId: "did:web:buyer.example.jp",
+      };
+      await nativeDefaultBundle.runWithBoundRoute("local-inprocess", (boundClient) =>
+        boundClient(registerSupplier).applyAction({
+          supplierId: "did:web:buyer-verified-local.jp",
+          legalName: "Buyer Verified Local KK",
+          countryCode: "JP",
+        }),
+      );
+      expect(seenRequests.length).toBeGreaterThan(0);
+      for (const req of seenRequests) {
+        expect(req.actorKind).toBeUndefined();
+        expect(req.actorId).toBeUndefined();
+        expect(req.botProfileId).toBeUndefined();
+        expect(req.expectedRoute).toBe("local-inprocess");
+      }
+      let snapshot = engine.getSnapshot();
+      expect(snapshot.TsukuruSupplier.length).toBe(initialSupplierCount + 1);
+      expect(
+        snapshot.TsukuruSupplier.some((s) => s.supplierId === "did:web:buyer-verified-local.jp"),
+      ).toBe(true);
+      expect(snapshot.TsukuruAuditRecord[0]?.actionApiName).toBe("register-supplier");
+      expect(snapshot.TsukuruAuditRecord[0]?.actorKind).toBe("human");
+      expect(snapshot.TsukuruAuditRecord[0]?.actorId).toBe("did:web:buyer.example.jp");
+
+      // (3) Host-authenticated canonical ai-agent:
+      //     default native client succeeds on create-bot-draft and fails closed on human-only register-supplier.
+      seenRequests.length = 0;
+      hostPrincipal = {
+        actorKind: "ai-agent",
+        actorId: CANONICAL_BOT_PROFILE_ID,
+        botProfileId: CANONICAL_BOT_PROFILE_ID,
+      };
+      await nativeDefaultBundle.runWithBoundRoute("local-inprocess", (boundClient) =>
+        boundClient(createBotDraft).applyAction({
+          draftId: "draft:native-host-bot-01",
+          rfqId: "rfq-20261203-mk1",
+          botProfileId: CANONICAL_BOT_PROFILE_ID,
+          taskKind: "compare-quotes",
+          inferenceRail: "itonami-on-device",
+          summary: "Native host-bound bot draft",
+          recommendedPayloadJson: "{}",
+          approvalState: "draft-only",
+        }),
+      );
+      snapshot = engine.getSnapshot();
+      expect(snapshot.TsukuruBotDraft.length).toBe(initialDraftCount + 1);
+      expect(snapshot.TsukuruAuditRecord[0]?.actionApiName).toBe("create-bot-draft");
+      expect(snapshot.TsukuruAuditRecord[0]?.actorKind).toBe("ai-agent");
+      expect(snapshot.TsukuruAuditRecord[0]?.actorId).toBe(CANONICAL_BOT_PROFILE_ID);
+
+      const supplierCountBeforeBotAttempt = snapshot.TsukuruSupplier.length;
       await expect(
-        bundle.runWithBoundRoute("local-inprocess", (boundClient) =>
+        nativeDefaultBundle.runWithBoundRoute("local-inprocess", (boundClient) =>
+          boundClient(registerSupplier).applyAction({
+            supplierId: "did:web:bot-forbidden-native.jp",
+            legalName: "Bot Forbidden Native",
+            countryCode: "JP",
+          }),
+        ),
+      ).rejects.toThrow(/BOT_MUTATION_FORBIDDEN/);
+      expect(engine.getSnapshot().TsukuruSupplier.length).toBe(supplierCountBeforeBotAttempt);
+
+      // (4) Client explicitly sending hardcoded DEFAULT_HUMAN_PRINCIPAL against did:web:buyer.example.jp
+      //     fails closed with 403 ACTOR_PRINCIPAL_MISMATCH & 0 mutations.
+      hostPrincipal = {
+        actorKind: "human",
+        actorId: "did:web:buyer.example.jp",
+      };
+      const mismatchedClientBundle = createTsukuruOsdkClient({
+        engine,
+        preferTauriBridge: true,
+        principal: DEFAULT_HUMAN_PRINCIPAL,
+      });
+      const supplierCountBeforeMismatch = engine.getSnapshot().TsukuruSupplier.length;
+      await expect(
+        mismatchedClientBundle.runWithBoundRoute("local-inprocess", (boundClient) =>
           boundClient(registerSupplier).applyAction({
             supplierId: "did:web:mismatch-native.jp",
             legalName: "Mismatch Native",
@@ -1696,12 +1830,13 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
           }),
         ),
       ).rejects.toThrow(/ACTOR_PRINCIPAL_MISMATCH/);
-      expect(engine.getSnapshot().TsukuruSupplier.length).toBe(initialSupplierCount);
+      expect(engine.getSnapshot().TsukuruSupplier.length).toBe(supplierCountBeforeMismatch);
 
-      // (c) 501 missing authorizedPrincipal -> client fails closed with 403 MISSING_ACTOR_PRINCIPAL & 0 TS mutations.
-      mode = "501-missing-principal";
+      // (5) IPC returns 501 without authorizedPrincipal -> fails closed with 403 MISSING_ACTOR_PRINCIPAL & 0 mutations.
+      omitAuthorizedPrincipalOn501 = true;
+      const supplierCountBeforeMissingPrincipal = engine.getSnapshot().TsukuruSupplier.length;
       await expect(
-        bundle.runWithBoundRoute("local-inprocess", (boundClient) =>
+        nativeDefaultBundle.runWithBoundRoute("local-inprocess", (boundClient) =>
           boundClient(registerSupplier).applyAction({
             supplierId: "did:web:no-auth-principal-501.jp",
             legalName: "No Auth Principal 501",
@@ -1709,28 +1844,121 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
           }),
         ),
       ).rejects.toThrow(/MISSING_ACTOR_PRINCIPAL/);
-      expect(engine.getSnapshot().TsukuruSupplier.length).toBe(initialSupplierCount);
+      expect(engine.getSnapshot().TsukuruSupplier.length).toBe(supplierCountBeforeMissingPrincipal);
+      omitAuthorizedPrincipalOn501 = false;
+    } finally {
+      window.__TAURI_INTERNALS__ = originalTauri;
+    }
+  });
 
-      // (d) Authenticated Rust host (501 + authorizedPrincipal) -> delegates to TS engine using
-      //     the host-returned principal (NOT unverified client-configured principal) and succeeds.
-      mode = "authenticated";
-      await bundle.runWithBoundRoute("local-inprocess", (boundClient) =>
-        boundClient(registerSupplier).applyAction({
-          supplierId: "did:web:verified-native-local.jp",
-          legalName: "Verified Native Local KK",
-          countryCode: "JP",
-        }),
-      );
-      const snapshot = engine.getSnapshot();
-      expect(snapshot.TsukuruSupplier.length).toBe(initialSupplierCount + 1);
-      expect(
-        snapshot.TsukuruSupplier.some((s) => s.supplierId === "did:web:verified-native-local.jp"),
-      ).toBe(true);
-      // Confirm audit record used the Rust host-returned principal, not client-configured DEFAULT_HUMAN_PRINCIPAL.
-      const latestAudit = snapshot.TsukuruAuditRecord[0];
-      expect(latestAudit?.actionApiName).toBe("register-supplier");
-      expect(latestAudit?.actorId).toBe(hostVerifiedPrincipal.actorId);
-      expect(invokedPaths.some((p) => p.includes("[local-inprocess]"))).toBe(true);
+  it("17. fails closed with zero LocalFoundryV2Engine fallback or state mutation when native bridge is unreachable or returns error status", async () => {
+    const originalTauri = window.__TAURI_INTERNALS__;
+    try {
+      const engine = new LocalFoundryV2Engine(undefined, () => FIXED_NOW_MS);
+      const initialSupplierCount = engine.getSnapshot().TsukuruSupplier.length;
+      const initialAuditCount = engine.getSnapshot().TsukuruAuditRecord.length;
+
+      // (a) Native bridge absent (window.__TAURI_INTERNALS__ undefined) -> default product client fails closed
+      //     with zero direct fallback to LocalFoundryV2Engine and zero mutations.
+      window.__TAURI_INTERNALS__ = undefined;
+      const productBundle = createTsukuruOsdkClient({ engine });
+      await expect(
+        productBundle.client(TsukuruRfqInquiry).fetchPage({ $pageSize: 5 }),
+      ).rejects.toThrow(/ROUTE_UNAVAILABLE_FAIL_CLOSED/);
+      await expect(
+        productBundle.runWithBoundRoute("local-inprocess", (boundClient) =>
+          boundClient(registerSupplier).applyAction({
+            supplierId: "did:web:no-bridge-fallback.jp",
+            legalName: "No Bridge Fallback",
+            countryCode: "JP",
+          }),
+        ),
+      ).rejects.toThrow(/ROUTE_UNAVAILABLE_FAIL_CLOSED/);
+      expect(engine.getSnapshot().TsukuruSupplier.length).toBe(initialSupplierCount);
+      expect(engine.getSnapshot().TsukuruAuditRecord.length).toBe(initialAuditCount);
+
+      // (b) Native bridge rejects/throws (IPC disconnected) -> fails closed on both default and local-inprocess routes
+      //     with zero fallback and zero mutations.
+      window.__TAURI_INTERNALS__ = {
+        invoke: async () => {
+          throw new Error("TAURI_IPC_DISCONNECTED");
+        },
+      };
+      const throwingBundle = createTsukuruOsdkClient({ engine });
+      await expect(
+        throwingBundle.client(TsukuruRfqInquiry).fetchPage({ $pageSize: 5 }),
+      ).rejects.toThrow(/TAURI_IPC_DISCONNECTED/);
+      await expect(
+        throwingBundle.runWithBoundRoute("local-inprocess", (boundClient) =>
+          boundClient(registerSupplier).applyAction({
+            supplierId: "did:web:ipc-throw-fallback.jp",
+            legalName: "IPC Throw Fallback",
+            countryCode: "JP",
+          }),
+        ),
+      ).rejects.toThrow(/TAURI_IPC_DISCONNECTED/);
+      expect(engine.getSnapshot().TsukuruSupplier.length).toBe(initialSupplierCount);
+      expect(engine.getSnapshot().TsukuruAuditRecord.length).toBe(initialAuditCount);
+
+      // (c) Native bridge returns 502 / 503 / 500 or non-local-inprocess 501 -> fails closed with zero fallback & zero mutations.
+      for (const failureResp of [
+        {
+          status: 502,
+          route: "yataverse-loopback",
+          body: {
+            errorName: "LOOPBACK_REDIRECT_FORBIDDEN",
+            errorCode: "LOOPBACK_REDIRECT_FORBIDDEN",
+            message: "LOOPBACK_REDIRECT_FORBIDDEN: redirect rejected",
+          },
+          fallbackReason: "LOOPBACK_REDIRECT_FORBIDDEN",
+        },
+        {
+          status: 503,
+          route: "yataverse-loopback",
+          body: {
+            errorName: "ROUTE_UNAVAILABLE_FAIL_CLOSED",
+            errorCode: "ROUTE_UNAVAILABLE_FAIL_CLOSED",
+            message: "ROUTE_UNAVAILABLE_FAIL_CLOSED: loopback unavailable",
+          },
+          fallbackReason: "ROUTE_UNAVAILABLE_FAIL_CLOSED",
+        },
+        {
+          status: 500,
+          route: "local-inprocess",
+          body: {
+            errorName: "INTERNAL_HOST_ERROR",
+            errorCode: "INTERNAL_HOST_ERROR",
+            message: "INTERNAL_HOST_ERROR: host failure",
+          },
+          fallbackReason: "INTERNAL_HOST_ERROR",
+        },
+        {
+          status: 501,
+          route: "yataverse-loopback",
+          body: {
+            errorName: "NOT_IMPLEMENTED",
+            errorCode: "NOT_IMPLEMENTED",
+            message: "NOT_IMPLEMENTED: loopback 501 must not fall back to local engine",
+          },
+          fallbackReason: null,
+        },
+      ]) {
+        window.__TAURI_INTERNALS__ = {
+          invoke: async <T,>() => failureResp as T,
+        };
+        const errBundle = createTsukuruOsdkClient({ engine });
+        await expect(
+          errBundle.runWithBoundRoute("local-inprocess", (boundClient) =>
+            boundClient(registerSupplier).applyAction({
+              supplierId: `did:web:err-${failureResp.status}.jp`,
+              legalName: `Err ${failureResp.status}`,
+              countryCode: "JP",
+            }),
+          ),
+        ).rejects.toThrow();
+        expect(engine.getSnapshot().TsukuruSupplier.length).toBe(initialSupplierCount);
+        expect(engine.getSnapshot().TsukuruAuditRecord.length).toBe(initialAuditCount);
+      }
     } finally {
       window.__TAURI_INTERNALS__ = originalTauri;
     }

@@ -2,11 +2,9 @@ pub mod gate;
 pub mod osdk_bridge;
 pub mod state;
 
-use gate::GateViolation;
-use osdk_bridge::{
-    AuthenticatedHostPrincipal, OsdkBridge, OsdkProxyRequest, OsdkProxyResponse,
-    VerifiedHostAuthProof,
-};
+#[cfg(test)]
+use osdk_bridge::AuthenticatedHostPrincipal;
+use osdk_bridge::{OsdkBridge, OsdkProxyRequest, OsdkProxyResponse};
 use serde::Serialize;
 use state::TsukuruStore;
 use std::collections::HashMap;
@@ -19,20 +17,13 @@ pub struct TsukuruHostState {
 
 impl TsukuruHostState {
     /// Startup host state always begins unauthenticated (`host_principal = None`).
-    /// Principal binding is restricted to trusted Rust-side authentication via
-    /// `authenticate_host_session(&VerifiedHostAuthProof)`.
+    /// Protected native IPC remains fail-closed (`403 MISSING_ACTOR_PRINCIPAL`) until
+    /// a verified host-session authentication provider is wired in the AWAI-4003 follow-up PR.
     pub fn startup_unauthenticated() -> Self {
         Self {
             bridge: OsdkBridge::default(),
             store: TsukuruStore::in_memory(),
         }
-    }
-
-    pub fn authenticate_host_session(
-        &self,
-        proof: &VerifiedHostAuthProof,
-    ) -> Result<AuthenticatedHostPrincipal, GateViolation> {
-        self.bridge.bind_verified_host_principal(proof)
     }
 
     pub fn handle_osdk_request(&self, request: &OsdkProxyRequest) -> OsdkProxyResponse {
@@ -50,14 +41,9 @@ impl TsukuruHostState {
         }
     }
 
-    pub fn with_host_principal(
-        loopback_url: &str,
-        principal: Option<AuthenticatedHostPrincipal>,
-    ) -> Result<Self, String> {
-        Ok(Self {
-            bridge: OsdkBridge::with_principal(loopback_url, principal)?,
-            store: TsukuruStore::in_memory(),
-        })
+    #[cfg(test)]
+    pub fn set_test_host_principal(&self, principal: Option<AuthenticatedHostPrincipal>) {
+        self.bridge.set_test_host_principal(principal);
     }
 }
 
@@ -101,16 +87,16 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use osdk_bridge::HostAuthVerifier;
     use serde_json::json;
 
     #[test]
-    fn startup_begins_unauthenticated_and_binds_only_via_trusted_host_auth() {
+    fn startup_fails_closed_unauthenticated_and_enforces_boundaries_under_test_host_principal() {
         let state = TsukuruHostState::startup_unauthenticated();
         assert!(!state.host_status().authenticated);
         assert!(state.bridge.host_principal().is_none());
 
-        // Immediately after startup, BOTH local-inprocess and yataverse-loopback fail closed.
+        // Exact production startup path: BOTH local-inprocess and yataverse-loopback fail closed
+        // with 403 MISSING_ACTOR_PRINCIPAL and no authorizedPrincipal.
         for expected_route in [
             Some("local-inprocess".to_string()),
             Some("yataverse-loopback".to_string()),
@@ -138,32 +124,12 @@ mod tests {
             assert!(blocked.authorized_principal.is_none());
         }
 
-        // HostAuthVerifier rejects invalid principals (empty actorId, non-canonical bot profile).
-        assert_eq!(
-            HostAuthVerifier::verify_desktop_human_session("desktop-keychain", "   ")
-                .unwrap_err()
-                .code,
-            "MISSING_ACTOR_PRINCIPAL"
-        );
-        assert_eq!(
-            HostAuthVerifier::verify_canonical_bot_session("desktop-keychain", "bot-profile:evil")
-                .unwrap_err()
-                .code,
-            "INVALID_BOT_PROFILE_ID"
-        );
-
-        // Bind verified human principal via trusted Rust host auth pathway.
-        let human_proof = HostAuthVerifier::verify_desktop_human_session(
-            "desktop-keychain",
-            "did:web:awai.network",
-        )
-        .unwrap();
-        let bound = state.authenticate_host_session(&human_proof).unwrap();
-        assert_eq!(bound.actor_kind, "human");
-        assert_eq!(bound.actor_id, "did:web:awai.network");
+        // Under a test-only host principal (non-default human DID), caller-omitted headers succeed
+        // and Rust returns the exact host-bound authorizedPrincipal.
+        let test_human = AuthenticatedHostPrincipal::new("human", "did:web:buyer.example.jp", None);
+        state.set_test_host_principal(Some(test_human.clone()));
         assert!(state.host_status().authenticated);
 
-        // Legitimate local-inprocess request now passes Rust gates and returns authorizedPrincipal.
         let allowed = state.handle_osdk_request(&OsdkProxyRequest {
             method: "POST".to_string(),
             path: "/api/v2/ontologies/ri.test/actions/register-supplier/apply".to_string(),
@@ -176,22 +142,21 @@ mod tests {
                 }
             })),
             expected_route: Some("local-inprocess".to_string()),
-            actor_kind: Some("human".to_string()),
-            actor_id: Some("did:web:awai.network".to_string()),
+            actor_kind: None,
+            actor_id: None,
             bot_profile_id: None,
         });
         assert_eq!(allowed.status, 501);
         assert_eq!(allowed.route, "local-inprocess");
-        assert_eq!(allowed.authorized_principal.as_ref(), Some(&bound));
+        assert_eq!(allowed.authorized_principal.as_ref(), Some(&test_human));
 
-        // Mismatched caller/body principal still fails closed with 403 and no authorizedPrincipal.
+        // Caller asserting a different DID (e.g. hardcoded desktop default) fails closed with 403.
         let mismatched = state.handle_osdk_request(&OsdkProxyRequest {
             method: "POST".to_string(),
             path: "/api/v2/ontologies/ri.test/actions/register-supplier/apply".to_string(),
             body: Some(json!({
                 "options": { "mode": "VALIDATE_AND_EXECUTE" },
                 "parameters": {
-                    "actorId": "did:web:impersonator.invalid",
                     "supplierId": "did:web:startup-mismatch.jp",
                     "legalName": "Startup Mismatch",
                     "countryCode": "JP"
@@ -206,13 +171,10 @@ mod tests {
         assert_eq!(mismatched.body["errorCode"], "ACTOR_PRINCIPAL_MISMATCH");
         assert!(mismatched.authorized_principal.is_none());
 
-        // Bind verified bot principal and confirm human-only action still fails closed with 403.
-        let bot_proof = HostAuthVerifier::verify_canonical_bot_session(
-            "desktop-keychain",
-            gate::CANONICAL_BOT_PROFILE_ID,
-        )
-        .unwrap();
-        let bound_bot = state.authenticate_host_session(&bot_proof).unwrap();
+        // Under a test-only canonical bot principal, human-only actions fail closed with 403
+        // while create-bot-draft passes with authorizedPrincipal.
+        let test_bot = AuthenticatedHostPrincipal::test_bot();
+        state.set_test_host_principal(Some(test_bot.clone()));
         let bot_blocked = state.handle_osdk_request(&OsdkProxyRequest {
             method: "POST".to_string(),
             path: "/api/v2/ontologies/ri.test/actions/register-supplier/apply".to_string(),
@@ -225,9 +187,9 @@ mod tests {
                 }
             })),
             expected_route: Some("local-inprocess".to_string()),
-            actor_kind: Some("ai-agent".to_string()),
-            actor_id: Some(gate::CANONICAL_BOT_PROFILE_ID.to_string()),
-            bot_profile_id: Some(gate::CANONICAL_BOT_PROFILE_ID.to_string()),
+            actor_kind: None,
+            actor_id: None,
+            bot_profile_id: None,
         });
         assert_eq!(bot_blocked.status, 403);
         assert_eq!(bot_blocked.body["errorCode"], "BOT_MUTATION_FORBIDDEN");
@@ -245,12 +207,66 @@ mod tests {
                 }
             })),
             expected_route: Some("local-inprocess".to_string()),
-            actor_kind: Some("ai-agent".to_string()),
-            actor_id: Some(gate::CANONICAL_BOT_PROFILE_ID.to_string()),
-            bot_profile_id: Some(gate::CANONICAL_BOT_PROFILE_ID.to_string()),
+            actor_kind: None,
+            actor_id: None,
+            bot_profile_id: None,
         });
         assert_eq!(bot_draft_allowed.status, 501);
         assert_eq!(bot_draft_allowed.route, "local-inprocess");
-        assert_eq!(bot_draft_allowed.authorized_principal.as_ref(), Some(&bound_bot));
+        assert_eq!(bot_draft_allowed.authorized_principal.as_ref(), Some(&test_bot));
+
+        // Unavailable loopback bridge fails closed with 503 ROUTE_UNAVAILABLE_FAIL_CLOSED and zero side effects.
+        let unavailable_state = TsukuruHostState {
+            bridge: OsdkBridge::with_test_host_principal(
+                "http://127.0.0.1:9",
+                Some(test_human),
+            )
+            .unwrap(),
+            store: TsukuruStore::in_memory(),
+        };
+        let unavailable = unavailable_state.handle_osdk_request(&OsdkProxyRequest {
+            method: "POST".to_string(),
+            path: "/api/v2/ontologies/ri.test/actions/register-supplier/apply".to_string(),
+            body: Some(json!({
+                "options": { "mode": "VALIDATE_AND_EXECUTE" },
+                "parameters": {
+                    "supplierId": "did:web:bridge-unavailable.jp",
+                    "legalName": "Bridge Unavailable",
+                    "countryCode": "JP"
+                }
+            })),
+            expected_route: Some("yataverse-loopback".to_string()),
+            actor_kind: None,
+            actor_id: None,
+            bot_profile_id: None,
+        });
+        assert_eq!(unavailable.status, 503);
+        assert_eq!(unavailable.body["errorCode"], "ROUTE_UNAVAILABLE_FAIL_CLOSED");
+        assert!(unavailable.authorized_principal.is_none());
+        assert!(unavailable_state.store.counts_summary().values().all(|&c| c == 0));
+
+        // Clearing host principal returns startup state to unauthenticated fail-closed with zero side effects.
+        state.set_test_host_principal(None);
+        assert!(!state.host_status().authenticated);
+        let cleared_blocked = state.handle_osdk_request(&OsdkProxyRequest {
+            method: "POST".to_string(),
+            path: "/api/v2/ontologies/ri.test/actions/register-supplier/apply".to_string(),
+            body: Some(json!({
+                "options": { "mode": "VALIDATE_AND_EXECUTE" },
+                "parameters": {
+                    "supplierId": "did:web:after-clear.jp",
+                    "legalName": "After Clear",
+                    "countryCode": "JP"
+                }
+            })),
+            expected_route: Some("local-inprocess".to_string()),
+            actor_kind: None,
+            actor_id: None,
+            bot_profile_id: None,
+        });
+        assert_eq!(cleared_blocked.status, 403);
+        assert_eq!(cleared_blocked.body["errorCode"], "MISSING_ACTOR_PRINCIPAL");
+        assert!(cleared_blocked.authorized_principal.is_none());
+        assert!(state.store.counts_summary().values().all(|&c| c == 0));
     }
 }
