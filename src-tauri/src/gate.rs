@@ -54,10 +54,10 @@ pub fn validate_loopback_url(raw_url: &str) -> Result<String, GateViolation> {
     Ok(format!("http://{after_scheme}"))
 }
 
-/// Rejects plaintext secrets/PEM keys and requires a `kagitaba://<vault>/<key>` reference URI.
+/// Rejects plaintext secrets/PEM keys and requires an exact `kagitaba://<vault>/<key>` reference URI
+/// with no leading, trailing, or embedded whitespace.
 pub fn validate_kagitaba_ref(raw_ref: &str) -> Result<(), GateViolation> {
-    let trimmed = raw_ref.trim();
-    let upper = trimmed.to_ascii_uppercase();
+    let upper = raw_ref.to_ascii_uppercase();
     let pem_private = concat!("BEGIN ", "PRIVATE KEY");
     let pem_rsa = concat!("BEGIN RSA ", "PRIVATE KEY");
     let pem_ec = concat!("BEGIN EC ", "PRIVATE KEY");
@@ -65,30 +65,36 @@ pub fn validate_kagitaba_ref(raw_ref: &str) -> Result<(), GateViolation> {
         || upper.contains(pem_rsa)
         || upper.contains(pem_ec)
         || upper.contains("PASSWORD=")
-        || trimmed.contains('\n')
-        || trimmed.contains('\r')
+        || raw_ref.contains('\n')
+        || raw_ref.contains('\r')
     {
         return Err(GateViolation::new(
             "SECRET_MATERIAL_FORBIDDEN",
             "Raw private keys or plaintext passwords must never be stored; pass a kagitaba:// reference only.",
         ));
     }
-    let Some(rest) = trimmed.strip_prefix("kagitaba://") else {
+    if raw_ref.is_empty()
+        || raw_ref != raw_ref.trim()
+        || raw_ref.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
         return Err(GateViolation::new(
             "INVALID_KAGITABA_REF",
-            format!("Secret reference must start with kagitaba://, got '{trimmed}'"),
+            format!("Kagitaba reference must be exact kagitaba://<vault>/<key> without whitespace, got '{raw_ref}'"),
+        ));
+    }
+    let Some(rest) = raw_ref.strip_prefix("kagitaba://") else {
+        return Err(GateViolation::new(
+            "INVALID_KAGITABA_REF",
+            format!("Secret reference must start with kagitaba://, got '{raw_ref}'"),
         ));
     };
     let mut parts = rest.split('/');
     let vault = parts.next().unwrap_or("");
     let key = parts.next().unwrap_or("");
-    if vault.is_empty()
-        || key.is_empty()
-        || rest.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
+    if vault.is_empty() || key.is_empty() {
         return Err(GateViolation::new(
             "INVALID_KAGITABA_REF",
-            format!("Kagitaba reference must be kagitaba://<vault>/<key>, got '{trimmed}'"),
+            format!("Kagitaba reference must be kagitaba://<vault>/<key>, got '{raw_ref}'"),
         ));
     }
     Ok(())
@@ -364,6 +370,19 @@ mod tests {
         let dynamic_pem = concat!("-----BEGIN ", "PRIVATE KEY-----\nMII...");
         assert!(validate_kagitaba_ref(dynamic_pem).is_err());
         assert!(validate_kagitaba_ref("plain-secret-value").is_err());
+        for padded in [
+            " kagitaba://buyer-self-vault/payment-intent-1 ",
+            "kagitaba://buyer-self-vault/payment-intent-1 ",
+            " kagitaba://buyer-self-vault/payment-intent-1",
+            "\tkagitaba://buyer-self-vault/payment-intent-1",
+            "",
+        ] {
+            assert_eq!(
+                validate_kagitaba_ref(padded).unwrap_err().code,
+                "INVALID_KAGITABA_REF",
+                "padded={padded:?}"
+            );
+        }
     }
 
     #[test]

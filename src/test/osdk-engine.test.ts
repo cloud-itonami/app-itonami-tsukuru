@@ -915,6 +915,52 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
       }
     }
     expect(engine.getSnapshot().TsukuruTradeAssurance.length).toBe(initialAssuranceCount);
+
+    // escrowWalletRef leading/trailing whitespace, missing, null, and non-string must fail closed
+    // with INVALID_KAGITABA_REF in BOTH VALIDATE_ONLY and VALIDATE_AND_EXECUTE modes.
+    const invalidEscrowRefCases: Array<{ label: string; escrowWalletRef?: unknown }> = [
+      { label: "leading and trailing space", escrowWalletRef: " kagitaba://buyer-self-vault/payment-intent-1 " },
+      { label: "trailing space", escrowWalletRef: "kagitaba://buyer-self-vault/payment-intent-1 " },
+      { label: "leading space", escrowWalletRef: " kagitaba://buyer-self-vault/payment-intent-1" },
+      { label: "missing escrowWalletRef" },
+      { label: "null escrowWalletRef", escrowWalletRef: null },
+      { label: "array escrowWalletRef", escrowWalletRef: ["kagitaba://buyer-self-vault/payment-intent-1"] },
+      {
+        label: "coercible object escrowWalletRef",
+        escrowWalletRef: { toString: () => "kagitaba://buyer-self-vault/payment-intent-1" },
+      },
+    ];
+    for (const tc of invalidEscrowRefCases) {
+      const params: Record<string, unknown> = {
+        orderId: "po:edge-2609-batch01",
+        settlementRail: "deferred-usdc-escrow-intent",
+        wirePolicy: "fail-closed-manual-consent",
+      };
+      if ("escrowWalletRef" in tc) {
+        params.escrowWalletRef = tc.escrowWalletRef;
+      }
+      for (const mode of ["VALIDATE_ONLY", "VALIDATE_AND_EXECUTE"] as const) {
+        const rawRes = await engine.handleRequest(
+          "POST",
+          "/api/v2/ontologies/ri.ontology.yataverse.ontology.tsukuru/actions/manage-trade-assurance/apply",
+          { options: { mode }, parameters: params },
+          DEFAULT_HUMAN_PRINCIPAL,
+        );
+        expect(rawRes.status, `${tc.label} (${mode})`).toBe(200);
+        const body = rawRes.body as {
+          validation?: {
+            result?: string;
+            submissionCriteria?: Array<{ configuredFailureMessage?: string }>;
+          };
+        };
+        expect(body.validation?.result, `${tc.label} (${mode})`).toBe("INVALID");
+        expect(
+          body.validation?.submissionCriteria?.[0]?.configuredFailureMessage,
+          `${tc.label} (${mode})`,
+        ).toMatch(/INVALID_KAGITABA_REF/);
+      }
+    }
+    expect(engine.getSnapshot().TsukuruTradeAssurance.length).toBe(initialAssuranceCount);
   });
 
   it("8. fails closed on yataverse-loopback mutations when loopback or live trade wire is unavailable", async () => {
@@ -1222,7 +1268,7 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
     expect(refunded.cancellationKind).toBe("intent-cancelled-no-funds-moved");
   });
 
-  it("13. isolates overlapping bound routes per request, routes desktop local-inprocess directly to TS engine, and requires explicit VALID", async () => {
+  it("13. isolates overlapping bound routes per request, routes native local-inprocess through Rust host IPC, and requires explicit VALID", async () => {
     let releaseLocal!: () => void;
     const localGate = new Promise<void>((resolve) => {
       releaseLocal = resolve;
@@ -1231,7 +1277,8 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
     const originalTauri = window.__TAURI_INTERNALS__;
     let loopbackOnline = true;
     let totalInvokeCalls = 0;
-    let postInvokeCalls = 0;
+    let loopbackPostInvokeCalls = 0;
+    let localInprocessInvokeCalls = 0;
     let unboundReadEngine: LocalFoundryV2Engine | null = null;
     window.__TAURI_INTERNALS__ = {
       invoke: async <T,>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
@@ -1243,9 +1290,20 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
           method: string;
           path: string;
           body?: Record<string, unknown>;
+          expectedRoute?: string;
         };
+        if (req.expectedRoute === "local-inprocess") {
+          localInprocessInvokeCalls += 1;
+          return {
+            status: 501,
+            route: "local-inprocess",
+            body: { errorCode: "LOCAL_HOST_STORE_DELEGATED_TO_FRONTEND" },
+            fallbackReason: null,
+            authorizedPrincipal: DEFAULT_HUMAN_PRINCIPAL,
+          } as T;
+        }
         if (req.method !== "GET") {
-          postInvokeCalls += 1;
+          loopbackPostInvokeCalls += 1;
         }
         if (loopbackOnline && req.method === "GET" && unboundReadEngine) {
           const res = await unboundReadEngine.handleRequest(req.method, req.path, req.body);
@@ -1254,6 +1312,7 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
             route: "yataverse-loopback",
             body: res.body,
             fallbackReason: null,
+            authorizedPrincipal: DEFAULT_HUMAN_PRINCIPAL,
           } as T;
         }
         return {
@@ -1261,6 +1320,7 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
           route: "local-inprocess",
           body: { errorCode: "LOCAL_HOST_STORE_DELEGATED_TO_FRONTEND" },
           fallbackReason: "loopback unreachable (test)",
+          authorizedPrincipal: DEFAULT_HUMAN_PRINCIPAL,
         } as T;
       },
     };
@@ -1272,8 +1332,8 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
       });
       unboundReadEngine = bundle.engine;
 
-      // Concurrent overlapping calls: local-inprocess executes directly against TS engine (0 invoke calls),
-      // while yataverse-loopback fails closed independently with LIVE_TRADE_WIRE_CLOSED (0 POST invoke calls).
+      // Concurrent overlapping calls: native local-inprocess traverses Rust host IPC (returning 501 + authorizedPrincipal)
+      // before delegating to TS engine, while yataverse-loopback fails closed independently with LIVE_TRADE_WIRE_CLOSED (0 loopback POST calls).
       const localPromise = bundle.runWithBoundRoute("local-inprocess", async (boundClient) => {
         await localGate;
         const page = await boundClient(TsukuruRfqInquiry).fetchPage({ $pageSize: 5 });
@@ -1307,7 +1367,8 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
       const localOut = await localPromise;
       expect(localOut.pageCount).toBeGreaterThanOrEqual(2);
       expect(localOut.validResult).toBe("VALID");
-      expect(postInvokeCalls).toBe(0);
+      expect(localInprocessInvokeCalls).toBeGreaterThanOrEqual(4);
+      expect(loopbackPostInvokeCalls).toBe(0);
       expect(
         bundle
           .engine
@@ -1315,11 +1376,10 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
           .TsukuruSupplier.some((s) => s.supplierId === "did:web:desktop-local-test.jp"),
       ).toBe(true);
 
-      // Loopback drops offline: localPromise used 0 invokes and loopbackBlockedPromise used 1 GET metadata invoke;
-      // unbound read probes Tauri bridge (metadata + objects = 2 invokes), falls back on 501, and flips routeState.
+      // Loopback drops offline: unbound read probes Tauri bridge (metadata + objects = 2 invokes),
+      // delegates on 501 with authorizedPrincipal, and flips routeState.
       loopbackOnline = false;
       const callsBeforeUnbound = totalInvokeCalls;
-      expect(callsBeforeUnbound).toBe(1);
       const unboundPage = await bundle.client(TsukuruRfqInquiry).fetchPage({ $pageSize: 5 });
       expect(unboundPage.data.length).toBeGreaterThanOrEqual(2);
       expect(totalInvokeCalls).toBe(callsBeforeUnbound + 2);
@@ -1522,5 +1582,157 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
     expect(
       suppliers.find((s) => s.supplierId === "did:web:explicit-certs.jp")?.certificationsCsv,
     ).toBe("ISO-9001,RoHS");
+  });
+
+  it("16. requires native Tauri local-inprocess requests to pass Rust host auth & authorizedPrincipal verification", async () => {
+    const originalTauri = window.__TAURI_INTERNALS__;
+    type MockHostMode =
+      | "unauthenticated"
+      | "principal-mismatch"
+      | "501-missing-principal"
+      | "authenticated";
+    let mode: MockHostMode = "unauthenticated";
+    const hostVerifiedPrincipal = {
+      actorKind: "human" as const,
+      actorId: "did:web:verified-host-human.awai.network",
+    };
+
+    const invokedPaths: string[] = [];
+    window.__TAURI_INTERNALS__ = {
+      invoke: async <T,>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+        if (cmd !== "tsukuru_osdk_request") {
+          throw new Error(`Unexpected invoke: ${cmd}`);
+        }
+        const req = args?.request as {
+          method: string;
+          path: string;
+          expectedRoute?: string;
+        };
+        invokedPaths.push(`${req.method} ${req.path} [${req.expectedRoute ?? "unbound"}]`);
+
+        // Action metadata GET is allowed through when testing POST action responses for mismatch/501 cases,
+        // while unauthenticated rejects even metadata GETs fail-closed.
+        if (mode === "unauthenticated") {
+          return {
+            status: 403,
+            route: "yataverse-loopback",
+            body: {
+              errorName: "MISSING_ACTOR_PRINCIPAL",
+              errorCode: "MISSING_ACTOR_PRINCIPAL",
+              message: "MISSING_ACTOR_PRINCIPAL: Host-authenticated actor principal is required.",
+            },
+            fallbackReason: "MISSING_ACTOR_PRINCIPAL",
+          } as T;
+        }
+        if (req.method === "GET") {
+          return {
+            status: 501,
+            route: "local-inprocess",
+            body: { errorCode: "LOCAL_HOST_STORE_DELEGATED_TO_FRONTEND" },
+            fallbackReason: null,
+            authorizedPrincipal: hostVerifiedPrincipal,
+          } as T;
+        }
+        if (mode === "principal-mismatch") {
+          return {
+            status: 403,
+            route: "yataverse-loopback",
+            body: {
+              errorName: "ACTOR_PRINCIPAL_MISMATCH",
+              errorCode: "ACTOR_PRINCIPAL_MISMATCH",
+              message: "ACTOR_PRINCIPAL_MISMATCH: Host principal mismatches caller principal.",
+            },
+            fallbackReason: "ACTOR_PRINCIPAL_MISMATCH",
+          } as T;
+        }
+        if (mode === "501-missing-principal") {
+          return {
+            status: 501,
+            route: "local-inprocess",
+            body: { errorCode: "LOCAL_HOST_STORE_DELEGATED_TO_FRONTEND" },
+            fallbackReason: null,
+          } as T;
+        }
+        return {
+          status: 501,
+          route: "local-inprocess",
+          body: { errorCode: "LOCAL_HOST_STORE_DELEGATED_TO_FRONTEND" },
+          fallbackReason: null,
+          authorizedPrincipal: hostVerifiedPrincipal,
+        } as T;
+      },
+    };
+
+    try {
+      const engine = new LocalFoundryV2Engine(undefined, () => FIXED_NOW_MS);
+      const initialSupplierCount = engine.getSnapshot().TsukuruSupplier.length;
+      const bundle = createTsukuruOsdkClient({
+        engine,
+        preferTauriBridge: true,
+        principal: DEFAULT_HUMAN_PRINCIPAL,
+      });
+
+      // (a) Unauthenticated Rust host -> fails closed with 403 MISSING_ACTOR_PRINCIPAL & 0 TS mutations.
+      mode = "unauthenticated";
+      await expect(
+        bundle.runWithBoundRoute("local-inprocess", (boundClient) =>
+          boundClient(registerSupplier).applyAction({
+            supplierId: "did:web:unauth-native.jp",
+            legalName: "Unauth Native",
+            countryCode: "JP",
+          }),
+        ),
+      ).rejects.toThrow(/MISSING_ACTOR_PRINCIPAL/);
+      expect(engine.getSnapshot().TsukuruSupplier.length).toBe(initialSupplierCount);
+
+      // (b) Principal mismatch -> fails closed with 403 ACTOR_PRINCIPAL_MISMATCH & 0 TS mutations.
+      mode = "principal-mismatch";
+      await expect(
+        bundle.runWithBoundRoute("local-inprocess", (boundClient) =>
+          boundClient(registerSupplier).applyAction({
+            supplierId: "did:web:mismatch-native.jp",
+            legalName: "Mismatch Native",
+            countryCode: "JP",
+          }),
+        ),
+      ).rejects.toThrow(/ACTOR_PRINCIPAL_MISMATCH/);
+      expect(engine.getSnapshot().TsukuruSupplier.length).toBe(initialSupplierCount);
+
+      // (c) 501 missing authorizedPrincipal -> client fails closed with 403 MISSING_ACTOR_PRINCIPAL & 0 TS mutations.
+      mode = "501-missing-principal";
+      await expect(
+        bundle.runWithBoundRoute("local-inprocess", (boundClient) =>
+          boundClient(registerSupplier).applyAction({
+            supplierId: "did:web:no-auth-principal-501.jp",
+            legalName: "No Auth Principal 501",
+            countryCode: "JP",
+          }),
+        ),
+      ).rejects.toThrow(/MISSING_ACTOR_PRINCIPAL/);
+      expect(engine.getSnapshot().TsukuruSupplier.length).toBe(initialSupplierCount);
+
+      // (d) Authenticated Rust host (501 + authorizedPrincipal) -> delegates to TS engine using
+      //     the host-returned principal (NOT unverified client-configured principal) and succeeds.
+      mode = "authenticated";
+      await bundle.runWithBoundRoute("local-inprocess", (boundClient) =>
+        boundClient(registerSupplier).applyAction({
+          supplierId: "did:web:verified-native-local.jp",
+          legalName: "Verified Native Local KK",
+          countryCode: "JP",
+        }),
+      );
+      const snapshot = engine.getSnapshot();
+      expect(snapshot.TsukuruSupplier.length).toBe(initialSupplierCount + 1);
+      expect(
+        snapshot.TsukuruSupplier.some((s) => s.supplierId === "did:web:verified-native-local.jp"),
+      ).toBe(true);
+      // Confirm audit record used the Rust host-returned principal, not client-configured DEFAULT_HUMAN_PRINCIPAL.
+      const latestAudit = snapshot.TsukuruAuditRecord[0];
+      expect(latestAudit?.actionApiName).toBe("register-supplier");
+      expect(latestAudit?.actorId).toBe(hostVerifiedPrincipal.actorId);
+      expect(invokedPaths.some((p) => p.includes("[local-inprocess]"))).toBe(true);
+    } finally {
+      window.__TAURI_INTERNALS__ = originalTauri;
+    }
   });
 });

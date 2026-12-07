@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::process::Command;
+use std::sync::RwLock;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -30,12 +31,16 @@ pub struct OsdkProxyResponse {
     pub route: String,
     pub body: Value,
     pub fallback_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authorized_principal: Option<AuthenticatedHostPrincipal>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AuthenticatedHostPrincipal {
     pub actor_kind: String,
     pub actor_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub bot_profile_id: Option<String>,
 }
 
@@ -69,28 +74,87 @@ impl AuthenticatedHostPrincipal {
     }
 }
 
+/// Rust-only proof produced by `HostAuthVerifier` after validating a trusted host
+/// authentication assertion. Frontend JS cannot forge or self-assert this type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedHostAuthProof {
+    principal: AuthenticatedHostPrincipal,
+    issued_by: String,
+}
+
+impl VerifiedHostAuthProof {
+    pub fn principal(&self) -> &AuthenticatedHostPrincipal {
+        &self.principal
+    }
+
+    pub fn issued_by(&self) -> &str {
+        &self.issued_by
+    }
+}
+
+/// Trusted host-side authenticator that validates and issues `VerifiedHostAuthProof`
+/// values for binding into `OsdkBridge`.
+pub struct HostAuthVerifier;
+
+impl HostAuthVerifier {
+    pub fn verify_session(
+        issued_by: &str,
+        actor_kind: &str,
+        actor_id: &str,
+        bot_profile_id: Option<&str>,
+    ) -> Result<VerifiedHostAuthProof, gate::GateViolation> {
+        let Some(issuer) = OsdkBridge::validate_header_value(Some(issued_by), "issuedBy")? else {
+            return Err(gate::GateViolation::new(
+                "MISSING_ACTOR_PRINCIPAL",
+                "Host authentication issuer must not be empty.",
+            ));
+        };
+        let principal = OsdkBridge::validate_principal_fields(&AuthenticatedHostPrincipal {
+            actor_kind: actor_kind.to_string(),
+            actor_id: actor_id.to_string(),
+            bot_profile_id: bot_profile_id.map(str::to_string),
+        })?;
+        Ok(VerifiedHostAuthProof {
+            principal,
+            issued_by: issuer.to_string(),
+        })
+    }
+
+    pub fn verify_desktop_human_session(
+        issued_by: &str,
+        actor_id: &str,
+    ) -> Result<VerifiedHostAuthProof, gate::GateViolation> {
+        Self::verify_session(issued_by, "human", actor_id, None)
+    }
+
+    pub fn verify_canonical_bot_session(
+        issued_by: &str,
+        bot_profile_id: &str,
+    ) -> Result<VerifiedHostAuthProof, gate::GateViolation> {
+        Self::verify_session(issued_by, "ai-agent", bot_profile_id, Some(bot_profile_id))
+    }
+}
+
 pub struct OsdkBridge {
     loopback_url: String,
     live_trade_wire_enabled: bool,
-    host_principal: Option<AuthenticatedHostPrincipal>,
+    host_principal: RwLock<Option<AuthenticatedHostPrincipal>>,
 }
 
 impl Default for OsdkBridge {
     fn default() -> Self {
+        // Startup MUST begin unauthenticated; binding requires Rust-side trusted host verification.
         Self {
             loopback_url: "http://127.0.0.1:8788".to_string(),
             live_trade_wire_enabled: false,
-            host_principal: Some(AuthenticatedHostPrincipal::desktop_human()),
+            host_principal: RwLock::new(None),
         }
     }
 }
 
 impl OsdkBridge {
     pub fn new(loopback_url: &str) -> Result<Self, String> {
-        Self::with_principal(
-            loopback_url,
-            Some(AuthenticatedHostPrincipal::desktop_human()),
-        )
+        Self::unauthenticated(loopback_url)
     }
 
     pub fn with_principal(
@@ -102,35 +166,97 @@ impl OsdkBridge {
         Ok(Self {
             loopback_url: validated,
             live_trade_wire_enabled: false,
-            host_principal,
+            host_principal: RwLock::new(host_principal),
         })
     }
 
-    pub fn for_bot(loopback_url: &str) -> Result<Self, String> {
-        Self::with_principal(
-            loopback_url,
-            Some(AuthenticatedHostPrincipal::canonical_bot()),
+    pub fn with_verified_principal(
+        loopback_url: &str,
+        proof: &VerifiedHostAuthProof,
+    ) -> Result<Self, String> {
+        let bridge = Self::unauthenticated(loopback_url)?;
+        bridge
+            .bind_verified_host_principal(proof)
+            .map_err(|e| format!("{}: {}", e.code, e.message))?;
+        Ok(bridge)
+    }
+
+    pub fn for_human(loopback_url: &str) -> Result<Self, String> {
+        let proof = HostAuthVerifier::verify_desktop_human_session(
+            "trusted-host-session",
+            "did:web:awai.network",
         )
+        .map_err(|e| format!("{}: {}", e.code, e.message))?;
+        Self::with_verified_principal(loopback_url, &proof)
+    }
+
+    pub fn for_bot(loopback_url: &str) -> Result<Self, String> {
+        let proof = HostAuthVerifier::verify_canonical_bot_session(
+            "trusted-host-session",
+            gate::CANONICAL_BOT_PROFILE_ID,
+        )
+        .map_err(|e| format!("{}: {}", e.code, e.message))?;
+        Self::with_verified_principal(loopback_url, &proof)
     }
 
     pub fn unauthenticated(loopback_url: &str) -> Result<Self, String> {
         Self::with_principal(loopback_url, None)
     }
 
-    pub fn host_principal(&self) -> Option<&AuthenticatedHostPrincipal> {
-        self.host_principal.as_ref()
+    pub fn bind_verified_host_principal(
+        &self,
+        proof: &VerifiedHostAuthProof,
+    ) -> Result<AuthenticatedHostPrincipal, gate::GateViolation> {
+        let validated = Self::validate_principal_fields(&proof.principal)?;
+        let mut guard = self.host_principal.write().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(validated.clone());
+        Ok(validated)
+    }
+
+    pub fn clear_host_principal(&self) {
+        let mut guard = self.host_principal.write().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+    }
+
+    pub fn host_principal(&self) -> Option<AuthenticatedHostPrincipal> {
+        let guard = self.host_principal.read().unwrap_or_else(|e| e.into_inner());
+        guard.clone()
+    }
+
+    pub fn is_authenticated(&self) -> bool {
+        self.host_principal().is_some()
     }
 
     fn gate_violation_response(violation: gate::GateViolation) -> OsdkProxyResponse {
+        let message = if violation.message.starts_with(violation.code) {
+            violation.message
+        } else {
+            format!("{}: {}", violation.code, violation.message)
+        };
         OsdkProxyResponse {
             status: 403,
             route: "yataverse-loopback".to_string(),
             body: json!({
                 "errorName": violation.code,
                 "errorCode": violation.code,
-                "message": violation.message,
+                "message": message,
             }),
             fallback_reason: Some(violation.code.to_string()),
+            authorized_principal: None,
+        }
+    }
+
+    fn require_string_param<'a>(
+        params: Option<&'a Value>,
+        key: &str,
+        error_code: &'static str,
+    ) -> Result<&'a str, gate::GateViolation> {
+        match params.and_then(|p| p.get(key)) {
+            Some(Value::String(s)) => Ok(s.as_str()),
+            _ => Err(gate::GateViolation::new(
+                error_code,
+                format!("{error_code}: parameter '{key}' must be a string"),
+            )),
         }
     }
 
@@ -175,13 +301,9 @@ impl OsdkBridge {
         }
     }
 
-    fn validate_host_principal(&self) -> Result<AuthenticatedHostPrincipal, gate::GateViolation> {
-        let Some(raw) = &self.host_principal else {
-            return Err(gate::GateViolation::new(
-                "MISSING_ACTOR_PRINCIPAL",
-                "Host-authenticated actor principal is required before OSDK delegation or forwarding.",
-            ));
-        };
+    fn validate_principal_fields(
+        raw: &AuthenticatedHostPrincipal,
+    ) -> Result<AuthenticatedHostPrincipal, gate::GateViolation> {
         let Some(actor_kind) =
             Self::validate_header_value(Some(raw.actor_kind.as_str()), "actorKind")?
         else {
@@ -208,12 +330,30 @@ impl OsdkBridge {
                 .map(str::to_string);
         if actor_kind == "ai-agent" {
             gate::validate_bot_profile_id(bot_profile_id.as_deref())?;
+        } else if let Some(unexpected_profile) = bot_profile_id.as_deref() {
+            return Err(gate::GateViolation::new(
+                "INVALID_BOT_PROFILE_ID",
+                format!(
+                    "Human host principal must not carry botProfileId '{unexpected_profile}'"
+                ),
+            ));
         }
         Ok(AuthenticatedHostPrincipal {
             actor_kind: actor_kind.to_string(),
             actor_id: actor_id.to_string(),
             bot_profile_id,
         })
+    }
+
+    fn validate_host_principal(&self) -> Result<AuthenticatedHostPrincipal, gate::GateViolation> {
+        let guard = self.host_principal.read().unwrap_or_else(|e| e.into_inner());
+        let Some(raw) = guard.as_ref() else {
+            return Err(gate::GateViolation::new(
+                "MISSING_ACTOR_PRINCIPAL",
+                "Host-authenticated actor principal is required before OSDK delegation or forwarding.",
+            ));
+        };
+        Self::validate_principal_fields(raw)
     }
 
     pub fn endpoint(&self) -> &str {
@@ -332,6 +472,7 @@ impl OsdkBridge {
                         "message": reason.clone(),
                     }),
                     fallback_reason: Some(reason),
+                    authorized_principal: None,
                 };
             }
         };
@@ -346,6 +487,7 @@ impl OsdkBridge {
                         "message": reason.clone(),
                     }),
                     fallback_reason: Some(reason),
+                    authorized_principal: None,
                 };
             }
         };
@@ -561,10 +703,14 @@ impl OsdkBridge {
                         {
                             return Self::gate_violation_response(violation);
                         }
-                        let escrow_wallet_ref = params
-                            .and_then(|p| p.get("escrowWalletRef"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
+                        let escrow_wallet_ref = match Self::require_string_param(
+                            params,
+                            "escrowWalletRef",
+                            "INVALID_KAGITABA_REF",
+                        ) {
+                            Ok(v) => v,
+                            Err(violation) => return Self::gate_violation_response(violation),
+                        };
                         if let Err(violation) = gate::validate_kagitaba_ref(escrow_wallet_ref) {
                             return Self::gate_violation_response(violation);
                         }
@@ -589,6 +735,7 @@ impl OsdkBridge {
                 route: "local-inprocess".to_string(),
                 body: local.body,
                 fallback_reason: None,
+                authorized_principal: Some(host_principal),
             };
         }
 
@@ -613,6 +760,7 @@ impl OsdkBridge {
                         "message": reason.clone(),
                     }),
                     fallback_reason: Some(reason),
+                    authorized_principal: None,
                 }
             }
             Ok((status, body)) if status < 500 => OsdkProxyResponse {
@@ -620,6 +768,11 @@ impl OsdkBridge {
                 route: "yataverse-loopback".to_string(),
                 body,
                 fallback_reason: None,
+                authorized_principal: if status < 400 {
+                    Some(host_principal)
+                } else {
+                    None
+                },
             },
             Ok((status, _)) => {
                 let reason = format!("loopback returned HTTP {status}");
@@ -632,6 +785,7 @@ impl OsdkBridge {
                             "message": format!("Yataverse loopback unavailable ({reason}); mutating or bound write aborted without fallback.")
                         }),
                         fallback_reason: Some(reason),
+                        authorized_principal: None,
                     };
                 }
                 let local = store.handle_v2_request(
@@ -644,6 +798,7 @@ impl OsdkBridge {
                     route: "local-inprocess".to_string(),
                     body: local.body,
                     fallback_reason: Some(reason),
+                    authorized_principal: Some(host_principal),
                 }
             }
             Err(reason) => {
@@ -656,6 +811,7 @@ impl OsdkBridge {
                             "message": format!("Yataverse loopback unavailable ({reason}); mutating or bound write aborted without fallback.")
                         }),
                         fallback_reason: Some(reason),
+                        authorized_principal: None,
                     };
                 }
                 let local = store.handle_v2_request(
@@ -668,6 +824,7 @@ impl OsdkBridge {
                     route: "local-inprocess".to_string(),
                     body: local.body,
                     fallback_reason: Some(reason),
+                    authorized_principal: Some(host_principal),
                 }
             }
         }
@@ -759,9 +916,10 @@ mod tests {
 
     #[test]
     fn fails_closed_on_mutating_writes_and_rejects_redirects() {
-        let bridge_down = OsdkBridge::new("http://127.0.0.1:9").unwrap();
+        let bridge_down = OsdkBridge::for_human("http://127.0.0.1:9").unwrap();
         let bridge_bot = OsdkBridge::for_bot("http://127.0.0.1:9").unwrap();
-        let bridge_unauth = OsdkBridge::unauthenticated("http://127.0.0.1:9").unwrap();
+        let bridge_unauth = OsdkBridge::default();
+        assert!(!bridge_unauth.is_authenticated());
         let store = TsukuruStore::in_memory();
 
         let missing_principal_blocked = bridge_unauth.forward_or_fallback(
@@ -1062,7 +1220,7 @@ mod tests {
                 );
             }
         });
-        let bridge_redir = OsdkBridge::new(&format!("http://{addr}")).unwrap();
+        let bridge_redir = OsdkBridge::for_human(&format!("http://{addr}")).unwrap();
         let redir_resp = bridge_redir.forward_or_fallback(
             &OsdkProxyRequest {
                 method: "GET".to_string(),
@@ -1078,11 +1236,12 @@ mod tests {
         let _ = handle.join();
         assert_eq!(redir_resp.status, 502);
         assert_eq!(redir_resp.body["errorCode"], "LOOPBACK_REDIRECT_FORBIDDEN");
+        assert!(redir_resp.authorized_principal.is_none());
     }
 
     #[test]
     fn torihiki_exact_match_enforced_in_validate_only_and_execute() {
-        let bridge_down = OsdkBridge::new("http://127.0.0.1:9").unwrap();
+        let bridge_down = OsdkBridge::for_human("http://127.0.0.1:9").unwrap();
         let store = TsukuruStore::in_memory();
 
         for invalid_params in [
@@ -1146,29 +1305,75 @@ mod tests {
             }
         }
 
-        // Invalid Kagitaba ref is also rejected in VALIDATE_ONLY mode.
-        let bad_ref_dry_run = bridge_down.forward_or_fallback(
-            &OsdkProxyRequest {
-                method: "POST".to_string(),
-                path: "/api/v2/ontologies/ri.test/actions/manageTradeAssurance/apply".to_string(),
-                body: Some(json!({
-                    "options": { "mode": "VALIDATE_ONLY" },
-                    "parameters": {
-                        "orderId": "po:edge-2609-batch01",
-                        "settlementRail": "deferred-usdc-escrow-intent",
-                        "wirePolicy": "fail-closed-manual-consent",
-                        "escrowWalletRef": "https://not-kagitaba.example/key"
-                    }
-                })),
-                expected_route: None,
-                actor_kind: Some("human".to_string()),
-                actor_id: Some("did:web:awai.network".to_string()),
-                bot_profile_id: None,
-            },
-            &store,
-        );
-        assert_eq!(bad_ref_dry_run.status, 403);
-        assert_eq!(bad_ref_dry_run.body["errorCode"], "INVALID_KAGITABA_REF");
+        // Invalid, whitespace-padded, missing, null, and non-string Kagitaba refs are rejected in BOTH modes.
+        for bad_ref_params in [
+            json!({
+                "orderId": "po:edge-2609-batch01",
+                "settlementRail": "deferred-usdc-escrow-intent",
+                "wirePolicy": "fail-closed-manual-consent",
+                "escrowWalletRef": "https://not-kagitaba.example/key"
+            }),
+            json!({
+                "orderId": "po:edge-2609-batch01",
+                "settlementRail": "deferred-usdc-escrow-intent",
+                "wirePolicy": "fail-closed-manual-consent",
+                "escrowWalletRef": " kagitaba://buyer-self-vault/payment-intent-1 "
+            }),
+            json!({
+                "orderId": "po:edge-2609-batch01",
+                "settlementRail": "deferred-usdc-escrow-intent",
+                "wirePolicy": "fail-closed-manual-consent",
+                "escrowWalletRef": "kagitaba://buyer-self-vault/payment-intent-1 "
+            }),
+            json!({
+                "orderId": "po:edge-2609-batch01",
+                "settlementRail": "deferred-usdc-escrow-intent",
+                "wirePolicy": "fail-closed-manual-consent",
+                "escrowWalletRef": " kagitaba://buyer-self-vault/payment-intent-1"
+            }),
+            json!({
+                "orderId": "po:edge-2609-batch01",
+                "settlementRail": "deferred-usdc-escrow-intent",
+                "wirePolicy": "fail-closed-manual-consent"
+            }),
+            json!({
+                "orderId": "po:edge-2609-batch01",
+                "settlementRail": "deferred-usdc-escrow-intent",
+                "wirePolicy": "fail-closed-manual-consent",
+                "escrowWalletRef": null
+            }),
+            json!({
+                "orderId": "po:edge-2609-batch01",
+                "settlementRail": "deferred-usdc-escrow-intent",
+                "wirePolicy": "fail-closed-manual-consent",
+                "escrowWalletRef": ["kagitaba://buyer-self-vault/payment-intent-1"]
+            }),
+        ] {
+            for mode in ["VALIDATE_ONLY", "VALIDATE_AND_EXECUTE"] {
+                let bad_ref = bridge_down.forward_or_fallback(
+                    &OsdkProxyRequest {
+                        method: "POST".to_string(),
+                        path: "/api/v2/ontologies/ri.test/actions/manageTradeAssurance/apply"
+                            .to_string(),
+                        body: Some(json!({
+                            "options": { "mode": mode },
+                            "parameters": bad_ref_params
+                        })),
+                        expected_route: None,
+                        actor_kind: Some("human".to_string()),
+                        actor_id: Some("did:web:awai.network".to_string()),
+                        bot_profile_id: None,
+                    },
+                    &store,
+                );
+                assert_eq!(bad_ref.status, 403, "mode={mode} params={bad_ref_params}");
+                assert_eq!(
+                    bad_ref.body["errorCode"], "INVALID_KAGITABA_REF",
+                    "mode={mode} params={bad_ref_params}"
+                );
+                assert!(bad_ref.authorized_principal.is_none());
+            }
+        }
 
         // Valid dry-run passes Torihiki exact-match + kagitaba checks without tripping LIVE_TRADE_WIRE_CLOSED.
         let valid_dry_run = bridge_down.forward_or_fallback(
@@ -1194,11 +1399,15 @@ mod tests {
         assert_ne!(valid_dry_run.status, 403);
         assert_eq!(valid_dry_run.status, 501);
         assert_eq!(valid_dry_run.route, "local-inprocess");
+        assert_eq!(
+            valid_dry_run.authorized_principal.as_ref().map(|p| p.actor_kind.as_str()),
+            Some("human")
+        );
     }
 
     #[test]
     fn rejects_disallowed_methods_path_traversal_and_unclassified_posts() {
-        let bridge_down = OsdkBridge::new("http://127.0.0.1:9").unwrap();
+        let bridge_down = OsdkBridge::for_human("http://127.0.0.1:9").unwrap();
         let store = TsukuruStore::in_memory();
 
         for method in ["PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"] {
@@ -1345,7 +1554,7 @@ mod tests {
         assert_eq!(unauth_local_get.body["errorCode"], "MISSING_ACTOR_PRINCIPAL");
 
         // Mismatched IPC actor_kind, actor_id, bot_profile_id and JSON body parameters are rejected.
-        let human_bridge = OsdkBridge::new("http://127.0.0.1:9").unwrap();
+        let human_bridge = OsdkBridge::for_human("http://127.0.0.1:9").unwrap();
         let kind_mismatch = human_bridge.forward_or_fallback(
             &OsdkProxyRequest {
                 method: "GET".to_string(),

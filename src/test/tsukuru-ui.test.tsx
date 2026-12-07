@@ -34,11 +34,15 @@ describe("Tsukuru B2B Procurement Draft & Comparison UI + OSDK Action Confirmati
     expect(disclosureBanner).toHaveTextContent(/運営者は売買の当事者ではなく/);
     expect(disclosureBanner).toHaveTextContent(/架空のデモ/);
     const internalLegalTicket = new RegExp(["Legal", "#480"].join(" "), "i");
+    const internalLinearTickets = new RegExp(
+      [["AWAI", "3246"].join("-"), ["AWAI", "3315"].join("-")].join("|"),
+      "i",
+    );
     expect(disclosureBanner).toHaveTextContent(
       /当社は資金・USDC・秘密鍵を預からず支払を保証しません/,
     );
     expect(disclosureBanner).toHaveTextContent(
-      /運営主体: Awai Network LLC（日本語国内問い合わせ窓口は公開前に掲載予定）。/,
+      /運営主体: Awai Network LLC（米国デラウェア州法人、日本語国内問い合わせ窓口は公開前に掲載予定）。/,
     );
     expect(disclosureBanner).not.toHaveTextContent(internalLegalTicket);
     expect(screen.getAllByText(/未審査／自己申告/).length).toBeGreaterThan(0);
@@ -67,7 +71,7 @@ describe("Tsukuru B2B Procurement Draft & Comparison UI + OSDK Action Confirmati
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        /運営主体は Awai Network LLC（日本語国内問い合わせ窓口は公開前に掲載予定）です。/,
+        /運営主体は Awai Network LLC（米国デラウェア州法人、日本語国内問い合わせ窓口は公開前に掲載予定）です。/,
       ),
     ).toBeInTheDocument();
 
@@ -79,6 +83,7 @@ describe("Tsukuru B2B Procurement Draft & Comparison UI + OSDK Action Confirmati
       /Alibaba|Trade Assurance|Verified Supplier|Gold Supplier|ear-low-risk/i,
     );
     expect(bodyText).not.toMatch(internalLegalTicket);
+    expect(bodyText).not.toMatch(internalLinearTickets);
   });
 
   it("filters wholesale catalog listings interactively by search text and fulfillment mode", async () => {

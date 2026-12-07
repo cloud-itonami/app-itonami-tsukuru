@@ -8,17 +8,25 @@ export interface TauriOsdkProxyRequest {
   botProfileId?: string;
 }
 
+export interface TauriAuthorizedPrincipal {
+  actorKind: string;
+  actorId: string;
+  botProfileId?: string;
+}
+
 export interface TauriOsdkProxyResponse {
   status: number;
   route: string;
   body: unknown;
   fallbackReason?: string | null;
+  authorizedPrincipal?: TauriAuthorizedPrincipal | null;
 }
 
 export interface TsukuruHostStatusSnapshot {
   appId: string;
   ontologyRid: string;
   loopbackEndpoint: string;
+  authenticated: boolean;
   objectCounts: Record<string, number>;
   checkedAt: string;
 }
