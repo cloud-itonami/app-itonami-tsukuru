@@ -16,6 +16,7 @@ import {
   manageTradeAssurance,
   placePurchaseOrder,
   publishRfqInquiry,
+  recordAudit,
   recordQualityInspection,
   registerSupplier,
   submitSupplierQuote,
@@ -1345,5 +1346,181 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
       valid: true,
       previewLines: ["a"],
     });
+  });
+
+  it("14. requires authenticated principal without body fallback and enforces mismatches and local-inprocess boundaries", async () => {
+    const engine = new LocalFoundryV2Engine(undefined, () => FIXED_NOW_MS);
+
+    // Body params cannot supply a missing principal (no body fallback, no silent 'human' default).
+    const bodySuppliedOnly = await engine.handleRequest(
+      "POST",
+      "/api/v2/ontologies/ri.ontology.yataverse.ontology.tsukuru/actions/register-supplier/apply",
+      {
+        options: { mode: "VALIDATE_AND_EXECUTE" },
+        parameters: {
+          actorKind: "human",
+          actorId: "did:web:awai.network",
+          supplierId: "did:web:no-principal-body.jp",
+          legalName: "No Principal Body Supplier",
+          countryCode: "JP",
+        },
+      },
+      undefined,
+    );
+    expect(bodySuppliedOnly.status).toBe(403);
+    expect((bodySuppliedOnly.body as { errorCode: string }).errorCode).toBe(
+      "MISSING_ACTOR_PRINCIPAL",
+    );
+
+    // Missing actorId on principal fails closed.
+    const missingActorId = await engine.handleRequest(
+      "POST",
+      "/api/v2/ontologies/ri.ontology.yataverse.ontology.tsukuru/actions/register-supplier/apply",
+      {
+        options: { mode: "VALIDATE_AND_EXECUTE" },
+        parameters: {
+          supplierId: "did:web:missing-actor-id.jp",
+          legalName: "Missing ActorId Supplier",
+          countryCode: "JP",
+        },
+      },
+      { actorKind: "human", actorId: "   " },
+    );
+    expect(missingActorId.status).toBe(403);
+    expect((missingActorId.body as { errorCode: string }).errorCode).toBe(
+      "MISSING_ACTOR_PRINCIPAL",
+    );
+
+    // Mismatched actorId in parameters fails closed.
+    const actorIdMismatch = await engine.handleRequest(
+      "POST",
+      "/api/v2/ontologies/ri.ontology.yataverse.ontology.tsukuru/actions/register-supplier/apply",
+      {
+        options: { mode: "VALIDATE_AND_EXECUTE" },
+        parameters: {
+          actorId: "did:web:spoofed-actor.invalid",
+          supplierId: "did:web:mismatch-id.jp",
+          legalName: "Mismatch ActorId Supplier",
+          countryCode: "JP",
+        },
+      },
+      DEFAULT_HUMAN_PRINCIPAL,
+    );
+    expect(actorIdMismatch.status).toBe(403);
+    expect((actorIdMismatch.body as { errorCode: string }).errorCode).toBe(
+      "ACTOR_PRINCIPAL_MISMATCH",
+    );
+
+    // Mismatched actorKind in parameters fails closed.
+    const actorKindMismatch = await engine.handleRequest(
+      "POST",
+      "/api/v2/ontologies/ri.ontology.yataverse.ontology.tsukuru/actions/register-supplier/apply",
+      {
+        options: { mode: "VALIDATE_AND_EXECUTE" },
+        parameters: {
+          actorKind: "ai-agent",
+          supplierId: "did:web:mismatch-kind.jp",
+          legalName: "Mismatch ActorKind Supplier",
+          countryCode: "JP",
+        },
+      },
+      DEFAULT_HUMAN_PRINCIPAL,
+    );
+    expect(actorKindMismatch.status).toBe(403);
+    expect((actorKindMismatch.body as { errorCode: string }).errorCode).toBe(
+      "ACTOR_PRINCIPAL_MISMATCH",
+    );
+
+    // Mismatched botProfileId on non-bot-draft action fails closed.
+    const botProfileMismatch = await engine.handleRequest(
+      "POST",
+      "/api/v2/ontologies/ri.ontology.yataverse.ontology.tsukuru/actions/register-supplier/apply",
+      {
+        options: { mode: "VALIDATE_AND_EXECUTE" },
+        parameters: {
+          botProfileId: "bot-profile:spoofed",
+          supplierId: "did:web:mismatch-profile.jp",
+          legalName: "Mismatch Profile Supplier",
+          countryCode: "JP",
+        },
+      },
+      DEFAULT_HUMAN_PRINCIPAL,
+    );
+    expect(botProfileMismatch.status).toBe(403);
+    expect((botProfileMismatch.body as { errorCode: string }).errorCode).toBe(
+      "INVALID_BOT_PROFILE_ID",
+    );
+
+    // Bot attempting human-only action on explicit local-inprocess bound route is rejected.
+    const botBundle = createTsukuruBotClient({ engine, preferTauriBridge: false });
+    await expect(
+      botBundle.runWithBoundRoute("local-inprocess", (boundClient) =>
+        boundClient(registerSupplier).applyAction({
+          supplierId: "did:web:bot-local-blocked.jp",
+          legalName: "Bot Local Blocked",
+          countryCode: "JP",
+        }),
+      ),
+    ).rejects.toThrow(/BOT_MUTATION_FORBIDDEN/);
+  });
+
+  it("15. mints unique auditIds on record-audit ignoring caller params and defaults register-supplier certificationsCsv to empty string", async () => {
+    const { client, engine } = makeBundle();
+    const beforeAuditIds = new Set(engine.getSnapshot().TsukuruAuditRecord.map((a) => a.auditId));
+
+    // Caller tries to collide with seeded auditId and repeat same auditId twice.
+    await client(recordAudit).applyAction({
+      auditId: "audit:seed-tsukuru-0001",
+      actionApiName: "record-audit",
+      targetObjectType: "TsukuruAuditRecord",
+      targetId: "target-1",
+      summary: "First server-minted audit",
+    });
+    await client(recordAudit).applyAction({
+      auditId: "audit:seed-tsukuru-0001",
+      actionApiName: "record-audit",
+      targetObjectType: "TsukuruAuditRecord",
+      targetId: "target-2",
+      summary: "Second server-minted audit",
+    });
+
+    const audits = engine.getSnapshot().TsukuruAuditRecord;
+    const allAuditIds = audits.map((a) => a.auditId);
+    expect(new Set(allAuditIds).size).toBe(allAuditIds.length);
+    const newlyCreated = audits.filter((a) => !beforeAuditIds.has(a.auditId));
+    expect(newlyCreated).toHaveLength(2);
+    expect(newlyCreated[0]?.auditId).not.toBe("audit:seed-tsukuru-0001");
+    expect(newlyCreated[1]?.auditId).not.toBe("audit:seed-tsukuru-0001");
+    expect(newlyCreated[0]?.auditId).not.toBe(newlyCreated[1]?.auditId);
+
+    // register-supplier with omitted or empty certificationsCsv stores "" (undeclared), not "ISO-9001".
+    await client(registerSupplier).applyAction({
+      supplierId: "did:web:no-certs-omitted.jp",
+      legalName: "No Certs Omitted KK",
+      countryCode: "JP",
+    });
+    await client(registerSupplier).applyAction({
+      supplierId: "did:web:no-certs-empty.jp",
+      legalName: "No Certs Empty KK",
+      countryCode: "JP",
+      certificationsCsv: "   ",
+    });
+    await client(registerSupplier).applyAction({
+      supplierId: "did:web:explicit-certs.jp",
+      legalName: "Explicit Certs KK",
+      countryCode: "JP",
+      certificationsCsv: "ISO-9001,RoHS",
+    });
+
+    const suppliers = engine.getSnapshot().TsukuruSupplier;
+    expect(
+      suppliers.find((s) => s.supplierId === "did:web:no-certs-omitted.jp")?.certificationsCsv,
+    ).toBe("");
+    expect(
+      suppliers.find((s) => s.supplierId === "did:web:no-certs-empty.jp")?.certificationsCsv,
+    ).toBe("");
+    expect(
+      suppliers.find((s) => s.supplierId === "did:web:explicit-certs.jp")?.certificationsCsv,
+    ).toBe("ISO-9001,RoHS");
   });
 });

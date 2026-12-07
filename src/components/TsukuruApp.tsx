@@ -425,7 +425,7 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
           <code>kagitaba://</code>
           参照は利用者自身の保管庫に限定し、運営者は払い出し権限を持たず、USDC
           の売買の案内・媒介を行いません）。制裁・輸出管理の表示は法的判断ではなく確認は利用者の責任です（図面は
-          SHA-256 ハッシュのみを扱い、図面本体の外国送付機能はありません）。運営主体表示は Legal #480 の確定方針に従います。
+          SHA-256 ハッシュのみを扱い、図面本体の外国送付機能はありません）。運営主体: Awai Network LLC（日本語国内問い合わせ窓口は公開前に掲載予定）。
         </p>
       </section>
 
@@ -635,7 +635,7 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                               {formatSupplierTierLabel(String(sup.verificationTier))}
                             </span>
                             <div className="tsukuru-muted">
-                              参考指標 {String(sup.trustScore)} · LEI（自己申告） {String(sup.leiCode)}
+                              信頼度（参考値・自己申告） {String(sup.trustScore)} · LEI（自己申告） {String(sup.leiCode)}
                             </div>
                           </td>
                           <td>
@@ -1423,7 +1423,7 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                     <strong>制裁・輸出管理境界</strong>: 実スクリーニング接続前は「未審査／自己申告」「自己申告・未検証」として表示します（<code>blocked</code> のみ fail-closed 遮断）。輸出管理と制裁の確認は利用者の責任であり、本画面の表示は法的判断ではありません。設計図面は SHA-256 ハッシュのみを扱い、図面本体の外国送付は外為法 25 条・OFAC 確認後まで提供しません。
                   </li>
                   <li>
-                    <strong>運営主体・特商法</strong>: 法人 B2B 向けかつ無料ツールの範囲では特商法 26 条 1 項 1 号により通信販売表示は非適用です（有料化・手数料導入時は全項目を表示）。運営主体表示は Legal #480 の確定方針に従い反映します。
+                    <strong>運営主体・特商法</strong>: 法人 B2B 向けかつ無料ツールの範囲では特商法 26 条 1 項 1 号により通信販売表示は非適用です（有料化・手数料導入時は全項目を表示）。運営主体は Awai Network LLC（日本語国内問い合わせ窓口は公開前に掲載予定）です。
                   </li>
                 </ul>
               </section>

@@ -195,17 +195,116 @@ pub fn validate_supplier_sanctions(sanctions_status: &str) -> Result<(), GateVio
     Ok(())
 }
 
+pub fn is_known_action_api_name(action_api_name: &str) -> bool {
+    matches!(
+        action_api_name,
+        "register-supplier"
+            | "registerSupplier"
+            | "register-factory-facility"
+            | "registerFactoryFacility"
+            | "publish-catalog-listing"
+            | "publishCatalogListing"
+            | "create-rfq-inquiry"
+            | "createRfqInquiry"
+            | "attach-design-artifact"
+            | "attachDesignArtifact"
+            | "submit-supplier-quote"
+            | "submitSupplierQuote"
+            | "place-purchase-order"
+            | "placePurchaseOrder"
+            | "request-product-sample"
+            | "requestProductSample"
+            | "record-quality-inspection"
+            | "recordQualityInspection"
+            | "upsert-shipment"
+            | "upsertShipment"
+            | "manage-trade-assurance"
+            | "manageTradeAssurance"
+            | "create-bot-draft"
+            | "createBotDraft"
+            | "record-audit"
+            | "recordAudit"
+            | "publish-rfq-inquiry"
+            | "publishRfqInquiry"
+            | "withdraw-supplier-quote"
+            | "withdrawSupplierQuote"
+            | "award-supplier-quote"
+            | "awardSupplierQuote"
+            | "cancel-rfq-inquiry"
+            | "cancelRfqInquiry"
+            | "update-sample-evaluation"
+            | "updateSampleEvaluation"
+            | "update-production-progress"
+            | "updateProductionProgress"
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostPathClass<'a> {
+    ReadOnlyQuery,
+    RecognizedAction(&'a str),
+    UnclassifiedWrite,
+}
+
 pub fn extract_action_api_name(path: &str) -> Option<&str> {
     let without_query = path.split('?').next().unwrap_or(path);
     let parts: Vec<&str> = without_query
         .split('/')
         .filter(|segment| !segment.is_empty())
         .collect();
-    if parts.len() >= 7 && parts[4] == "actions" && parts[6] == "apply" {
+    if parts.len() == 7
+        && parts[0] == "api"
+        && parts[1] == "v2"
+        && parts[2] == "ontologies"
+        && !parts[3].is_empty()
+        && parts[4] == "actions"
+        && !parts[5].is_empty()
+        && parts[6] == "apply"
+    {
         Some(parts[5])
     } else {
         None
     }
+}
+
+pub fn classify_post_path(path: &str) -> PostPathClass<'_> {
+    let without_query = path.split('?').next().unwrap_or(path);
+    let parts: Vec<&str> = without_query
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+
+    if parts.len() < 5
+        || parts[0] != "api"
+        || parts[1] != "v2"
+        || parts[2] != "ontologies"
+        || parts[3].is_empty()
+    {
+        return PostPathClass::UnclassifiedWrite;
+    }
+
+    // Recognized read-only OSDK v2 query POST endpoints used by @osdk/client.
+    if parts.len() == 7
+        && parts[4] == "objects"
+        && !parts[5].is_empty()
+        && matches!(parts[6], "search" | "aggregate" | "count")
+    {
+        return PostPathClass::ReadOnlyQuery;
+    }
+    if parts.len() == 6
+        && parts[4] == "objectSets"
+        && matches!(parts[5], "loadObjects" | "aggregate")
+    {
+        return PostPathClass::ReadOnlyQuery;
+    }
+
+    if let Some(action_name) = extract_action_api_name(path) {
+        if is_known_action_api_name(action_name) {
+            return PostPathClass::RecognizedAction(action_name);
+        }
+    }
+
+    PostPathClass::UnclassifiedWrite
 }
 
 pub fn is_live_trade_mutation_action(action_api_name: &str) -> bool {
@@ -326,6 +425,48 @@ mod tests {
         assert_eq!(
             extract_action_api_name("/api/v2/ontologies/ri.test/objects/TsukuruRfqInquiry"),
             None
+        );
+        assert_eq!(
+            extract_action_api_name(
+                "/api/v2/ontologies/ri.test/actions/manage-trade-assurance/apply/extra"
+            ),
+            None
+        );
+        assert_eq!(
+            classify_post_path("/api/v2/ontologies/ri.test/objects/TsukuruRfqInquiry/search"),
+            PostPathClass::ReadOnlyQuery
+        );
+        assert_eq!(
+            classify_post_path("/api/v2/ontologies/ri.test/objects/TsukuruRfqInquiry/aggregate"),
+            PostPathClass::ReadOnlyQuery
+        );
+        assert_eq!(
+            classify_post_path("/api/v2/ontologies/ri.test/objects/TsukuruRfqInquiry/count"),
+            PostPathClass::ReadOnlyQuery
+        );
+        assert_eq!(
+            classify_post_path("/api/v2/ontologies/ri.test/objectSets/loadObjects"),
+            PostPathClass::ReadOnlyQuery
+        );
+        assert_eq!(
+            classify_post_path("/api/v2/ontologies/ri.test/objectSets/aggregate"),
+            PostPathClass::ReadOnlyQuery
+        );
+        assert_eq!(
+            classify_post_path("/api/v2/ontologies/ri.test/actions/register-supplier/apply"),
+            PostPathClass::RecognizedAction("register-supplier")
+        );
+        assert_eq!(
+            classify_post_path("/api/v2/ontologies/ri.test/actions/unknown-action/apply"),
+            PostPathClass::UnclassifiedWrite
+        );
+        assert_eq!(
+            classify_post_path("/api/v2/ontologies/ri.test/actions/applyBatch"),
+            PostPathClass::UnclassifiedWrite
+        );
+        assert_eq!(
+            classify_post_path("/api/v2/ontologies/ri.test/objects/TsukuruSupplier"),
+            PostPathClass::UnclassifiedWrite
         );
 
         assert!(validate_live_trade_wire("manage-trade-assurance", false).is_err());

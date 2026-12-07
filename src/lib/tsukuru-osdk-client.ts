@@ -117,6 +117,9 @@ export function createTsukuruOsdkClient(options?: {
           reqHeaders.set(key, value);
         });
       }
+      reqHeaders.delete("X-Tsukuru-Actor-Kind");
+      reqHeaders.delete("X-Tsukuru-Actor-Id");
+      reqHeaders.delete("X-Tsukuru-Bot-Profile-Id");
       if (principal) {
         reqHeaders.set("X-Tsukuru-Actor-Kind", principal.actorKind);
         reqHeaders.set("X-Tsukuru-Actor-Id", principal.actorId);

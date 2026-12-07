@@ -2,7 +2,9 @@ pub mod gate;
 pub mod osdk_bridge;
 pub mod state;
 
-use osdk_bridge::{OsdkBridge, OsdkProxyRequest, OsdkProxyResponse};
+use osdk_bridge::{
+    AuthenticatedHostPrincipal, OsdkBridge, OsdkProxyRequest, OsdkProxyResponse,
+};
 use serde::Serialize;
 use state::TsukuruStore;
 use std::collections::HashMap;
@@ -11,6 +13,25 @@ use tauri::State;
 pub struct TsukuruHostState {
     pub bridge: OsdkBridge,
     pub store: TsukuruStore,
+}
+
+impl TsukuruHostState {
+    pub fn desktop_default() -> Self {
+        Self {
+            bridge: OsdkBridge::default(),
+            store: TsukuruStore::in_memory(),
+        }
+    }
+
+    pub fn with_host_principal(
+        loopback_url: &str,
+        principal: Option<AuthenticatedHostPrincipal>,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            bridge: OsdkBridge::with_principal(loopback_url, principal)?,
+            store: TsukuruStore::in_memory(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -44,10 +65,7 @@ fn tsukuru_host_status(state: State<'_, TsukuruHostState>) -> TsukuruHostStatus 
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let host_state = TsukuruHostState {
-        bridge: OsdkBridge::default(),
-        store: TsukuruStore::in_memory(),
-    };
+    let host_state = TsukuruHostState::desktop_default();
     tauri::Builder::default()
         .manage(host_state)
         .invoke_handler(tauri::generate_handler![
