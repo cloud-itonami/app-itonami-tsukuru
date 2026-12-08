@@ -1,9 +1,32 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig, type PluginOption } from "vite";
 import react from "@vitejs/plugin-react";
+import { evaluateOsdkReactUiux, formatReportText } from "./scripts/ontologic-uiux-gate";
+
+function ontologicUiuxBuildGate(): PluginOption {
+  let rootDir = process.cwd();
+  let isBuild = false;
+  return {
+    name: "itonami-osdk-react-uiux-gate",
+    configResolved(config) {
+      rootDir = config.root;
+      isBuild = config.command === "build";
+    },
+    buildStart() {
+      const report = evaluateOsdkReactUiux(rootDir);
+      const summary = formatReportText(report);
+      if (report.evaluation.verdict === "fail") {
+        if (isBuild) this.error(summary);
+        else this.warn(summary);
+      } else if (isBuild) {
+        console.log(summary);
+      }
+    },
+  };
+}
 
 export default defineConfig(async () => {
-  const plugins: PluginOption[] = [react()];
+  const plugins: PluginOption[] = [react(), ontologicUiuxBuildGate()];
 
   if (process.env.VITE_OSDK_DEVTOOLS === "1") {
     const { osdkDevTools } = await import("@osdk/react-devtools/vite");

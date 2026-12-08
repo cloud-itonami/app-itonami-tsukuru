@@ -18,6 +18,7 @@
     "osdk:parity": "node osdk/parity.mts",
     "osdk:edn-compile": "maker -i osdk/ontology.mts -o osdk/ontology.json",
     "test": "vitest run",
+    "uiux:gate": "node scripts/ontologic-uiux-gate.ts",
     "test:cljc": "squint compile && node --test .agent-output/compiled/rfq_test.mjs .agent-output/compiled/profile_test.mjs .agent-output/compiled/hermes_retired_test.mjs",
     "tauri:check": "cargo check --manifest-path src-tauri/Cargo.toml",
     "tauri:test": "cargo test --manifest-path src-tauri/Cargo.toml"
