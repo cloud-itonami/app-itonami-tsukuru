@@ -1,437 +1,554 @@
-// Auto-generated Palantir OSDK (@osdk/maker) ontology for cloud-itonami/app-itonami-tsukuru
-// Source: EDN-to-Palantir-OSDK (.mts) converter (Kanji Item #655)
-// Dual-maintenance mode: .mts is canonical; original .edn retained until repo cutover
 import {
+  type InterfaceType,
+  type ObjectType,
+  OntologyEntityTypeEnum,
   defineCreateObjectAction,
   defineLink,
-  defineModifyObjectAction,
   defineObject,
+  importOntologyEntity,
+  importSharedPropertyType,
 } from "@osdk/maker";
 
-const string = { type: "string" } as const;
-const integer = { type: "integer" } as const;
-const double = { type: "double" } as const;
-const boolean = { type: "boolean" } as const;
+const str = () => ({ type: "string" as const });
+const int = () => ({ type: "integer" as const });
+const dbl = () => ({ type: "double" as const });
+const bool = () => ({ type: "boolean" as const });
+const ts = () => ({ type: "timestamp" as const });
 
-export const ednArtifactIndex = defineObject({
-  apiName: "EdnArtifactIndex",
-  displayName: "EDN Artifact Index",
-  pluralDisplayName: "EDN Artifact Indices",
-  primaryKeyPropertyApiName: "artifactId",
-  titlePropertyApiName: "relativePath",
+const oneOf = (values: readonly string[]) => ({
+  type: "oneOf" as const,
+  oneOf: values.map((value) => ({
+    label: value,
+    value: { type: "string" as const, string: value },
+  })),
+});
+
+const reqStr = () => ({ customParameterType: "string" as const, required: true });
+const reqInt = () => ({ customParameterType: "integer" as const, required: true });
+const reqDbl = () => ({ customParameterType: "double" as const, required: true });
+const reqBool = () => ({ customParameterType: "boolean" as const, required: true });
+const reqTs = () => ({ customParameterType: "timestamp" as const, required: true });
+const reqChoice = (values: readonly string[]) => ({
+  customParameterType: "string" as const,
+  required: true,
+  allowedValues: oneOf(values),
+});
+
+// Canonical SharedPropertyTypes imported from com-junkawasaki/west-manifest governance-core (zero local duplication)
+export const sptValidationDigest = importSharedPropertyType({
+  apiName: "validationDigest",
+  packageName: "gov",
+  typeHint: "string",
+});
+export const sptExecutionMode = importSharedPropertyType({
+  apiName: "executionMode",
+  packageName: "gov",
+  typeHint: "string",
+});
+export const sptEgressPermitted = importSharedPropertyType({
+  apiName: "egressPermitted",
+  packageName: "gov",
+  typeHint: "boolean",
+});
+export const sptGovernanceStatus = importSharedPropertyType({
+  apiName: "governanceStatus",
+  packageName: "gov",
+  typeHint: "string",
+});
+
+// Canonical InterfaceType imported from west-manifest.governance-core
+export const extDomainGovernedArtifact = {
+  __type: OntologyEntityTypeEnum.INTERFACE_TYPE,
+  apiName: "gov.DomainGovernedArtifact",
+  displayMetadata: {
+    displayName: "DomainGovernedArtifact",
+    description: "Canonical governed artifact interface imported from west-manifest governance-core.",
+  },
+  status: { type: "active" as const },
+  extendsInterfaces: [],
+  links: [],
+  propertiesV2: {
+    "gov.validationDigest": { required: true, sharedPropertyType: sptValidationDigest },
+    "gov.executionMode": { required: true, sharedPropertyType: sptExecutionMode },
+    "gov.egressPermitted": { required: true, sharedPropertyType: sptEgressPermitted },
+    "gov.governanceStatus": { required: true, sharedPropertyType: sptGovernanceStatus },
+  },
+  propertiesV3: {
+    "gov.validationDigest": { required: true, sharedPropertyType: sptValidationDigest },
+    "gov.executionMode": { required: true, sharedPropertyType: sptExecutionMode },
+    "gov.egressPermitted": { required: true, sharedPropertyType: sptEgressPermitted },
+    "gov.governanceStatus": { required: true, sharedPropertyType: sptGovernanceStatus },
+  },
+} as const;
+importOntologyEntity(extDomainGovernedArtifact as unknown as Parameters<typeof importOntologyEntity>[0]);
+
+// Canonical parent ObjectTypes imported for cross-ontology defineLink
+export const extRepositoryAnchor = {
+  __type: OntologyEntityTypeEnum.OBJECT_TYPE,
+  apiName: "gov.RepositoryAnchor",
+  displayName: "Repository Anchor",
+  pluralDisplayName: "Repository Anchors",
+  primaryKeyPropertyApiName: "repoId",
+  titlePropertyApiName: "repoId",
+  properties: [
+    { apiName: "repoId", type: "string", displayName: "Repository ID" },
+    { apiName: "org", type: "string", displayName: "Owned Organization" },
+    { apiName: "verificationState", type: "string", displayName: "Verification State" },
+  ],
+} as const;
+importOntologyEntity(extRepositoryAnchor as unknown as Parameters<typeof importOntologyEntity>[0]);
+
+export const extCanonicalParent = {
+  __type: OntologyEntityTypeEnum.OBJECT_TYPE,
+  apiName: "oac.SekaiShushuDomain",
+  displayName: "Sekai Shushu Domain",
+  pluralDisplayName: "Sekai Shushu Domains",
+  primaryKeyPropertyApiName: "domainId",
+  titlePropertyApiName: "domainId",
+  properties: [
+    { apiName: "domainId", type: "string", displayName: "Canonical Parent ID" },
+    { apiName: "canonicalCode", type: "string", displayName: "Canonical Code" },
+  ],
+} as const;
+importOntologyEntity(extCanonicalParent as unknown as Parameters<typeof importOntologyEntity>[0]);
+
+const interfaceMapping = [
+  {
+    implements: extDomainGovernedArtifact as unknown as InterfaceType,
+    propertyMapping: [
+      { interfaceProperty: "gov.validationDigest", mapsTo: "validationDigest" },
+      { interfaceProperty: "gov.executionMode", mapsTo: "executionMode" },
+      { interfaceProperty: "gov.egressPermitted", mapsTo: "egressPermitted" },
+      { interfaceProperty: "gov.governanceStatus", mapsTo: "governanceStatus" },
+    ],
+  },
+];
+
+export const objTsukuruSupplier = defineObject({
+  apiName: "TsukuruSupplier",
+  displayName: "Supplier",
+  pluralDisplayName: "Suppliers",
+  description: "A registered B2B supplier entity in the Itonami/Awai economic sphere, with self-declared capability profile and ISIC 4610 classification.",
+  primaryKeyPropertyApiName: "supplierId",
+  titlePropertyApiName: "supplierId",
+  implementsInterfaces: interfaceMapping,
   properties: {
-    artifactId: string,
-    repoId: string,
-    relativePath: string,
-    sourceSha256: string,
-    schemaKind: string,
-    dualMaintenanceMode: string,
+    supplierId: str(),
+    supplierName: str(),
+    isicCode: str(),
+    countryCode: str(),
+    certificationLevel: str(),
+    registrationTimestamp: ts(),
+    activeStatus: bool(),
+    quoteId: str(),
+    repositoryAnchorId: str(),
+    canonicalTargetId: str(),
+    ontologyVerificationState: str(),
+    validationDigest: { type: "string" as const, sharedPropertyType: sptValidationDigest },
+    executionMode: { type: "string" as const, sharedPropertyType: sptExecutionMode },
+    egressPermitted: { type: "boolean" as const, sharedPropertyType: sptEgressPermitted },
+    governanceStatus: { type: "string" as const, sharedPropertyType: sptGovernanceStatus },
+    createdAt: ts(),
+    updatedAt: ts(),
   },
 });
 
-// Source: README.edn (namespace: README)
-export const objReadmeRecord = defineObject({
-  apiName: "ReadmeRecord",
-  displayName: "Readme Record",
-  pluralDisplayName: "Readme Records",
-  primaryKeyPropertyApiName: "recordId",
-  titlePropertyApiName: "title",
+export const objTsukuruFactoryFacility = defineObject({
+  apiName: "TsukuruFactoryFacility",
+  displayName: "Factory Facility",
+  pluralDisplayName: "Factory Facilitys",
+  description: "A physical manufacturing facility owned or operated by a supplier, with production capacity and equipment specifications.",
+  primaryKeyPropertyApiName: "facilityId",
+  titlePropertyApiName: "facilityId",
+  implementsInterfaces: interfaceMapping,
   properties: {
-    recordId: string, // :osdk/record-id
-    artifactId: string, // :osdk/artifact-id
-    title: string, // :osdk/title
-    schema: string, // :schema
-    name: string, // :name
-    kind: string, // :kind
-    canonicalMetadata: string, // :canonical-metadata
+    facilityId: str(),
+    facilityName: str(),
+    productionCapacity: int(),
+    cleanRoomGrade: str(),
+    equipmentCount: int(),
+    commissionedTimestamp: ts(),
+    automationLevel: dbl(),
+    supplierId: str(),
+    repositoryAnchorId: str(),
+    canonicalTargetId: str(),
+    ontologyVerificationState: str(),
+    validationDigest: { type: "string" as const, sharedPropertyType: sptValidationDigest },
+    executionMode: { type: "string" as const, sharedPropertyType: sptExecutionMode },
+    egressPermitted: { type: "boolean" as const, sharedPropertyType: sptEgressPermitted },
+    governanceStatus: { type: "string" as const, sharedPropertyType: sptGovernanceStatus },
+    createdAt: ts(),
+    updatedAt: ts(),
   },
 });
 
-// Source: kotodama.edn (namespace: kotodama)
-export const objKotodamaRecord = defineObject({
-  apiName: "KotodamaRecord",
-  displayName: "Kotodama Record",
-  pluralDisplayName: "Kotodama Records",
-  primaryKeyPropertyApiName: "recordId",
-  titlePropertyApiName: "title",
+export const objTsukuruRfqInquiry = defineObject({
+  apiName: "TsukuruRfqInquiry",
+  displayName: "RFQ Inquiry",
+  pluralDisplayName: "RFQ Inquirys",
+  description: "A buyer-initiated Request for Quotation draft, specifying product requirements, quantities, and target delivery window.",
+  primaryKeyPropertyApiName: "rfqId",
+  titlePropertyApiName: "rfqId",
+  implementsInterfaces: interfaceMapping,
   properties: {
-    recordId: string, // :osdk/record-id
-    artifactId: string, // :osdk/artifact-id
-    title: string, // :osdk/title
-    component: string, // :component
-    orchestration: string, // :orchestration
-    bpmnProcesses: string, // :bpmn_processes
-    cntProcessAutomation: string, // :cnt_process_automation
-    supplierExchange: string, // :supplier_exchange
-    coverage: string, // :coverage
+    rfqId: str(),
+    rfqTitle: str(),
+    productCategory: str(),
+    targetQuantity: int(),
+    targetDeliveryDate: ts(),
+    status: str(),
+    createdTimestamp: ts(),
+    repositoryAnchorId: str(),
+    canonicalTargetId: str(),
+    ontologyVerificationState: str(),
+    validationDigest: { type: "string" as const, sharedPropertyType: sptValidationDigest },
+    executionMode: { type: "string" as const, sharedPropertyType: sptExecutionMode },
+    egressPermitted: { type: "boolean" as const, sharedPropertyType: sptEgressPermitted },
+    governanceStatus: { type: "string" as const, sharedPropertyType: sptGovernanceStatus },
+    createdAt: ts(),
+    updatedAt: ts(),
   },
 });
 
-// Source: kotodama.edn (namespace: :bpmn_processes)
-export const objKotodamaBpmnProcessesItem = defineObject({
-  apiName: "KotodamaBpmnProcessesItem",
-  displayName: "Kotodama :bpmn_processes Item",
-  pluralDisplayName: "Kotodama :bpmn_processes Items",
-  primaryKeyPropertyApiName: "recordId",
-  titlePropertyApiName: "title",
+export const objTsukuruSupplierQuote = defineObject({
+  apiName: "TsukuruSupplierQuote",
+  displayName: "Supplier Quote",
+  pluralDisplayName: "Supplier Quotes",
+  description: "A supplier's formal quotation response to an RFQ, including unit pricing, lead time, and MOQ terms.",
+  primaryKeyPropertyApiName: "quoteId",
+  titlePropertyApiName: "quoteId",
+  implementsInterfaces: interfaceMapping,
   properties: {
-    recordId: string, // :osdk/record-id
-    artifactId: string, // :osdk/artifact-id
-    title: string, // :osdk/title
-    processId: string, // :process_id
-    nsid: string, // :nsid
-    source: string, // :source
-    lexicon: string, // :lexicon
-    purpose: string, // :purpose
+    quoteId: str(),
+    unitPrice: dbl(),
+    currencyCode: str(),
+    leadTimeDays: int(),
+    minimumOrderQuantity: int(),
+    quoteExpiryTimestamp: ts(),
+    submittedTimestamp: ts(),
+    rfqId: str(),
+    repositoryAnchorId: str(),
+    canonicalTargetId: str(),
+    ontologyVerificationState: str(),
+    validationDigest: { type: "string" as const, sharedPropertyType: sptValidationDigest },
+    executionMode: { type: "string" as const, sharedPropertyType: sptExecutionMode },
+    egressPermitted: { type: "boolean" as const, sharedPropertyType: sptEgressPermitted },
+    governanceStatus: { type: "string" as const, sharedPropertyType: sptGovernanceStatus },
+    createdAt: ts(),
+    updatedAt: ts(),
   },
 });
 
-// Source: migration.edn (namespace: migration)
-export const objMigrationRecord = defineObject({
-  apiName: "MigrationRecord",
-  displayName: "Migration Record",
-  pluralDisplayName: "Migration Records",
-  primaryKeyPropertyApiName: "recordId",
-  titlePropertyApiName: "title",
+export const objTsukuruQualityInspection = defineObject({
+  apiName: "TsukuruQualityInspection",
+  displayName: "Quality Inspection",
+  pluralDisplayName: "Quality Inspections",
+  description: "An AQL-based quality inspection record for a production batch, capturing pass/fail results and defect rates.",
+  primaryKeyPropertyApiName: "inspectionId",
+  titlePropertyApiName: "inspectionId",
+  implementsInterfaces: interfaceMapping,
   properties: {
-    recordId: string, // :osdk/record-id
-    artifactId: string, // :osdk/artifact-id
-    title: string, // :osdk/title
-    schema: string, // :schema
-    source: string, // :source
-    destination: string, // :destination
-    identity: string, // :identity
+    inspectionId: str(),
+    aqlLevel: str(),
+    sampleSize: int(),
+    defectCount: int(),
+    defectRate: dbl(),
+    inspectionTimestamp: ts(),
+    passStatus: bool(),
+    repositoryAnchorId: str(),
+    canonicalTargetId: str(),
+    ontologyVerificationState: str(),
+    validationDigest: { type: "string" as const, sharedPropertyType: sptValidationDigest },
+    executionMode: { type: "string" as const, sharedPropertyType: sptExecutionMode },
+    egressPermitted: { type: "boolean" as const, sharedPropertyType: sptEgressPermitted },
+    governanceStatus: { type: "string" as const, sharedPropertyType: sptGovernanceStatus },
+    createdAt: ts(),
+    updatedAt: ts(),
   },
 });
 
-// Source: products/mk1-sandwich.edn (namespace: product)
-export const objProductsMk1SandwichRecord = defineObject({
-  apiName: "ProductsMk1SandwichRecord",
-  displayName: "ProductsMk1Sandwich Record",
-  pluralDisplayName: "ProductsMk1Sandwich Records",
-  primaryKeyPropertyApiName: "recordId",
-  titlePropertyApiName: "title",
+export const objTsukuruShipment = defineObject({
+  apiName: "TsukuruShipment",
+  displayName: "Shipment",
+  pluralDisplayName: "Shipments",
+  description: "A cross-border logistics shipment record tracking movement of goods from factory to buyer, including customs and carrier data.",
+  primaryKeyPropertyApiName: "shipmentId",
+  titlePropertyApiName: "shipmentId",
+  implementsInterfaces: interfaceMapping,
   properties: {
-    recordId: string, // :osdk/record-id
-    artifactId: string, // :osdk/artifact-id
-    title: string, // :osdk/title
-    productId: string, // :product/id
-    productName: string, // :product/name
-    productFulfillmentMode: string, // :product/fulfillment-mode
-    wallMm: integer, // :wall-mm
-    parts: string, // :parts
-    placements: string, // :placements
+    shipmentId: str(),
+    carrierName: str(),
+    trackingNumber: str(),
+    originPort: str(),
+    destinationPort: str(),
+    shippedTimestamp: ts(),
+    estimatedArrivalTimestamp: ts(),
+    inspectionId: str(),
+    facilityId: str(),
+    repositoryAnchorId: str(),
+    canonicalTargetId: str(),
+    ontologyVerificationState: str(),
+    validationDigest: { type: "string" as const, sharedPropertyType: sptValidationDigest },
+    executionMode: { type: "string" as const, sharedPropertyType: sptExecutionMode },
+    egressPermitted: { type: "boolean" as const, sharedPropertyType: sptEgressPermitted },
+    governanceStatus: { type: "string" as const, sharedPropertyType: sptGovernanceStatus },
+    createdAt: ts(),
+    updatedAt: ts(),
   },
 });
 
-// Source: products/mk1-sandwich.edn (namespace: :parts)
-export const objProductsMk1SandwichPartsItem = defineObject({
-  apiName: "ProductsMk1SandwichPartsItem",
-  displayName: "ProductsMk1Sandwich :parts Item",
-  pluralDisplayName: "ProductsMk1Sandwich :parts Items",
-  primaryKeyPropertyApiName: "recordId",
-  titlePropertyApiName: "title",
-  properties: {
-    recordId: string, // :osdk/record-id
-    artifactId: string, // :osdk/artifact-id
-    title: string, // :osdk/title
-    partId: string, // :part/id
-    partName: string, // :part/name
-    partEnvelope: string, // :part/envelope
-    partMassG: integer, // :part/mass-g
-    partPowerW: integer, // :part/power-w
-    partQty: integer, // :part/qty
-    partInsertAxis: string, // :part/insert-axis
-    partFitClass: string, // :part/fit-class
-    partMountsOn: string, // :part/mounts-on
+export const linkSupplierOperatesFacility = defineLink({
+  apiName: "supplierOperatesFacility",
+  one: {
+    object: objTsukuruSupplier,
+    metadata: {
+      apiName: "facilities",
+      displayName: "facilities",
+      pluralDisplayName: "facilities",
+      visibility: "NORMAL",
+    },
+  },
+  toMany: {
+    object: objTsukuruFactoryFacility,
+    metadata: {
+      apiName: "operatingSupplier",
+      displayName: "operatingSupplier",
+      pluralDisplayName: "operatingSupplier",
+      visibility: "NORMAL",
+    },
+  },
+  manyForeignKeyProperty: "supplierId",
+});
+
+export const linkRfqReceivedQuotes = defineLink({
+  apiName: "rfqReceivedQuotes",
+  one: {
+    object: objTsukuruRfqInquiry,
+    metadata: {
+      apiName: "quotes",
+      displayName: "quotes",
+      pluralDisplayName: "quotes",
+      visibility: "NORMAL",
+    },
+  },
+  toMany: {
+    object: objTsukuruSupplierQuote,
+    metadata: {
+      apiName: "rfq",
+      displayName: "rfq",
+      pluralDisplayName: "rfq",
+      visibility: "NORMAL",
+    },
+  },
+  manyForeignKeyProperty: "rfqId",
+});
+
+export const linkQuoteSubmittedBySupplier = defineLink({
+  apiName: "quoteSubmittedBySupplier",
+  one: {
+    object: objTsukuruSupplierQuote,
+    metadata: {
+      apiName: "quotes",
+      displayName: "quotes",
+      pluralDisplayName: "quotes",
+      visibility: "NORMAL",
+    },
+  },
+  toMany: {
+    object: objTsukuruSupplier,
+    metadata: {
+      apiName: "submittingSupplier",
+      displayName: "submittingSupplier",
+      pluralDisplayName: "submittingSupplier",
+      visibility: "NORMAL",
+    },
+  },
+  manyForeignKeyProperty: "quoteId",
+});
+
+export const linkShipmentCarriesInspectedBatch = defineLink({
+  apiName: "shipmentCarriesInspectedBatch",
+  one: {
+    object: objTsukuruQualityInspection,
+    metadata: {
+      apiName: "shipments",
+      displayName: "shipments",
+      pluralDisplayName: "shipments",
+      visibility: "NORMAL",
+    },
+  },
+  toMany: {
+    object: objTsukuruShipment,
+    metadata: {
+      apiName: "inspectedBatch",
+      displayName: "inspectedBatch",
+      pluralDisplayName: "inspectedBatch",
+      visibility: "NORMAL",
+    },
+  },
+  manyForeignKeyProperty: "inspectionId",
+});
+
+export const linkFacilityProducesShipment = defineLink({
+  apiName: "facilityProducesShipment",
+  one: {
+    object: objTsukuruFactoryFacility,
+    metadata: {
+      apiName: "shipments",
+      displayName: "shipments",
+      pluralDisplayName: "shipments",
+      visibility: "NORMAL",
+    },
+  },
+  toMany: {
+    object: objTsukuruShipment,
+    metadata: {
+      apiName: "producingFacility",
+      displayName: "producingFacility",
+      pluralDisplayName: "producingFacility",
+      visibility: "NORMAL",
+    },
+  },
+  manyForeignKeyProperty: "facilityId",
+});
+
+export const linkToRepositoryAnchor = defineLink({
+  apiName: "tsukuruB2bProcurementToRepositoryAnchor",
+  one: {
+    object: extRepositoryAnchor as unknown as ObjectType,
+    metadata: {
+      apiName: "tsukuruB2bProcurementGovernedRecords",
+      displayName: "tsukuruB2bProcurementGovernedRecords",
+      pluralDisplayName: "tsukuruB2bProcurementGovernedRecords",
+      visibility: "NORMAL",
+    },
+  },
+  toMany: {
+    object: objTsukuruSupplier,
+    metadata: {
+      apiName: "repositoryAnchor",
+      displayName: "repositoryAnchor",
+      pluralDisplayName: "repositoryAnchor",
+      visibility: "NORMAL",
+    },
+  },
+  manyForeignKeyProperty: "repositoryAnchorId",
+});
+
+export const linkToCanonicalParent = defineLink({
+  apiName: "tsukuruB2bProcurementToCanonicalParent",
+  one: {
+    object: extCanonicalParent as unknown as ObjectType,
+    metadata: {
+      apiName: "tsukuruB2bProcurementDomainItems",
+      displayName: "tsukuruB2bProcurementDomainItems",
+      pluralDisplayName: "tsukuruB2bProcurementDomainItems",
+      visibility: "NORMAL",
+    },
+  },
+  toMany: {
+    object: objTsukuruSupplier,
+    metadata: {
+      apiName: "canonicalDomain",
+      displayName: "canonicalDomain",
+      pluralDisplayName: "canonicalDomain",
+      visibility: "NORMAL",
+    },
+  },
+  manyForeignKeyProperty: "canonicalTargetId",
+});
+
+export const actionRegisterSupplierProfile = defineCreateObjectAction({
+  objectType: objTsukuruSupplier,
+  apiName: "register-supplier-profile",
+  displayName: "Register Supplier Profile",
+  description: "Creates a new supplier entity with self-declared capability profile and ISIC 4610 classification.",
+  status: "active",
+  parameterConfiguration: {
+    supplierId: reqStr(),
+    supplierName: reqStr(),
+    isicCode: reqStr(),
+    countryCode: reqStr(),
+    egressPermitted: reqBool(),
+    executionMode: reqChoice(["VALIDATE_ONLY", "VALIDATE_AND_EXECUTE"]),
+    validationDigest: reqStr(),
+    governanceStatus: reqChoice(["admitted", "passed", "recorded", "blocked"]),
+    createdAt: reqTs(),
   },
 });
 
-// Source: products/mk1-sandwich.edn (namespace: :placements)
-export const objProductsMk1SandwichPlacementsItem = defineObject({
-  apiName: "ProductsMk1SandwichPlacementsItem",
-  displayName: "ProductsMk1Sandwich :placements Item",
-  pluralDisplayName: "ProductsMk1Sandwich :placements Items",
-  primaryKeyPropertyApiName: "recordId",
-  titlePropertyApiName: "title",
-  properties: {
-    recordId: string, // :osdk/record-id
-    artifactId: string, // :osdk/artifact-id
-    title: string, // :osdk/title
-    partId: string, // :part/id
-    at: string, // :at
+export const actionSubmitRfqDraft = defineCreateObjectAction({
+  objectType: objTsukuruRfqInquiry,
+  apiName: "submit-rfq-draft",
+  displayName: "Submit RFQ Draft",
+  description: "Creates a new RFQ inquiry draft with product requirements, quantities, and optional escrow intent flag.",
+  status: "active",
+  parameterConfiguration: {
+    rfqId: reqStr(),
+    rfqTitle: reqStr(),
+    productCategory: reqStr(),
+    targetQuantity: reqInt(),
+    egressPermitted: reqBool(),
+    executionMode: reqChoice(["VALIDATE_ONLY", "VALIDATE_AND_EXECUTE"]),
+    validationDigest: reqStr(),
+    governanceStatus: reqChoice(["admitted", "passed", "recorded", "blocked"]),
+    createdAt: reqTs(),
   },
 });
 
-// Source: status/last-sim-decl-tick.edn (namespace: last-sim-decl-tick)
-export const objStatusLastSimDeclTickEntry = defineObject({
-  apiName: "StatusLastSimDeclTickEntry",
-  displayName: "StatusLastSimDeclTick Entry",
-  pluralDisplayName: "StatusLastSimDeclTick Entries",
-  primaryKeyPropertyApiName: "recordId",
-  titlePropertyApiName: "title",
-  properties: {
-    recordId: string, // :osdk/record-id
-    artifactId: string, // :osdk/artifact-id
-    title: string, // :osdk/title
-    at: string, // :at
-    product: string, // :product
-    passed: boolean, // :passed?
-    findings: integer, // :findings
-    kinds: string, // :kinds
+export const actionRecordSupplierQuote = defineCreateObjectAction({
+  objectType: objTsukuruSupplierQuote,
+  apiName: "record-supplier-quote",
+  displayName: "Record Supplier Quote",
+  description: "Records a supplier's formal quotation response including unit pricing, lead time, and MOQ terms.",
+  status: "active",
+  parameterConfiguration: {
+    quoteId: reqStr(),
+    unitPrice: reqDbl(),
+    currencyCode: reqStr(),
+    leadTimeDays: reqInt(),
+    egressPermitted: reqBool(),
+    executionMode: reqChoice(["VALIDATE_ONLY", "VALIDATE_AND_EXECUTE"]),
+    validationDigest: reqStr(),
+    governanceStatus: reqChoice(["admitted", "passed", "recorded", "blocked"]),
+    createdAt: reqTs(),
   },
 });
 
-// Source: status/review-ledger.edn (namespace: review-ledger)
-export const objStatusReviewLedgerEntry = defineObject({
-  apiName: "StatusReviewLedgerEntry",
-  displayName: "StatusReviewLedger Entry",
-  pluralDisplayName: "StatusReviewLedger Entries",
-  primaryKeyPropertyApiName: "recordId",
-  titlePropertyApiName: "title",
-  properties: {
-    recordId: string, // :osdk/record-id
-    artifactId: string, // :osdk/artifact-id
-    title: string, // :osdk/title
-    at: string, // :at
-    product: string, // :product
-    verdict: string, // :verdict
-    reason: string, // :reason
+export const actionLogQualityInspection = defineCreateObjectAction({
+  objectType: objTsukuruQualityInspection,
+  apiName: "log-quality-inspection",
+  displayName: "Log Quality Inspection",
+  description: "Logs an AQL-based quality inspection result for a production batch, capturing sample size, defect count, and pass/fail status.",
+  status: "active",
+  parameterConfiguration: {
+    inspectionId: reqStr(),
+    aqlLevel: reqStr(),
+    sampleSize: reqInt(),
+    defectCount: reqInt(),
+    egressPermitted: reqBool(),
+    executionMode: reqChoice(["VALIDATE_ONLY", "VALIDATE_AND_EXECUTE"]),
+    validationDigest: reqStr(),
+    governanceStatus: reqChoice(["admitted", "passed", "recorded", "blocked"]),
+    createdAt: reqTs(),
   },
 });
 
-// Source: status/rfq-queue.edn (namespace: rfq-queue)
-export const objStatusRfqQueueRecord = defineObject({
-  apiName: "StatusRfqQueueRecord",
-  displayName: "StatusRfqQueue Record",
-  pluralDisplayName: "StatusRfqQueue Records",
-  primaryKeyPropertyApiName: "recordId",
-  titlePropertyApiName: "title",
-  properties: {
-    recordId: string, // :osdk/record-id
-    artifactId: string, // :osdk/artifact-id
-    title: string, // :osdk/title
-    at: string, // :at
-    product: string, // :product
-    fulfillmentMode: string, // :fulfillment-mode
-    bomSummary: string, // :bom-summary
-    recordKind: string, // :record-kind
-    status: string, // :status
+export const actionDispatchShipment = defineCreateObjectAction({
+  objectType: objTsukuruShipment,
+  apiName: "dispatch-shipment",
+  displayName: "Dispatch Shipment",
+  description: "Creates a new cross-border shipment record with carrier, tracking, and customs clearance tracking fields.",
+  status: "active",
+  parameterConfiguration: {
+    shipmentId: reqStr(),
+    carrierName: reqStr(),
+    trackingNumber: reqStr(),
+    originPort: reqStr(),
+    egressPermitted: reqBool(),
+    executionMode: reqChoice(["VALIDATE_ONLY", "VALIDATE_AND_EXECUTE"]),
+    validationDigest: reqStr(),
+    governanceStatus: reqChoice(["admitted", "passed", "recorded", "blocked"]),
+    createdAt: reqTs(),
   },
-});
-
-// Source: status/sim-ledger.edn (namespace: sim-ledger)
-export const objStatusSimLedgerEntry = defineObject({
-  apiName: "StatusSimLedgerEntry",
-  displayName: "StatusSimLedger Entry",
-  pluralDisplayName: "StatusSimLedger Entries",
-  primaryKeyPropertyApiName: "recordId",
-  titlePropertyApiName: "title",
-  properties: {
-    recordId: string, // :osdk/record-id
-    artifactId: string, // :osdk/artifact-id
-    title: string, // :osdk/title
-    at: string, // :at
-    product: string, // :product
-    passed: boolean, // :passed?
-    findings: integer, // :findings
-    kinds: string, // :kinds
-  },
-});
-
-// ── Directed Links (11) ─────────────────────────────────
-export const link1 = defineLink({
-  apiName: "artifact-to-readme-record-1",
-  one: { object: ednArtifactIndex, metadata: { apiName: "itemsReadmeRecord" } },
-  toMany: { object: objReadmeRecord, metadata: { apiName: "sourceArtifact" } },
-  manyForeignKeyProperty: "artifactId",
-});
-export const link2 = defineLink({
-  apiName: "artifact-to-kotodama-record-2",
-  one: { object: ednArtifactIndex, metadata: { apiName: "itemsKotodamaRecord" } },
-  toMany: { object: objKotodamaRecord, metadata: { apiName: "sourceArtifact" } },
-  manyForeignKeyProperty: "artifactId",
-});
-export const link3 = defineLink({
-  apiName: "artifact-to-kotodama-bpmn-processes-item-3",
-  one: { object: ednArtifactIndex, metadata: { apiName: "itemsKotodamaBpmnProcessesItem" } },
-  toMany: { object: objKotodamaBpmnProcessesItem, metadata: { apiName: "sourceArtifact" } },
-  manyForeignKeyProperty: "artifactId",
-});
-export const link4 = defineLink({
-  apiName: "artifact-to-migration-record-4",
-  one: { object: ednArtifactIndex, metadata: { apiName: "itemsMigrationRecord" } },
-  toMany: { object: objMigrationRecord, metadata: { apiName: "sourceArtifact" } },
-  manyForeignKeyProperty: "artifactId",
-});
-export const link5 = defineLink({
-  apiName: "artifact-to-products-mk1-sandwich-record-5",
-  one: { object: ednArtifactIndex, metadata: { apiName: "itemsProductsMk1SandwichRecord" } },
-  toMany: { object: objProductsMk1SandwichRecord, metadata: { apiName: "sourceArtifact" } },
-  manyForeignKeyProperty: "artifactId",
-});
-export const link6 = defineLink({
-  apiName: "artifact-to-products-mk1-sandwich-parts-item-6",
-  one: { object: ednArtifactIndex, metadata: { apiName: "itemsProductsMk1SandwichPartsItem" } },
-  toMany: { object: objProductsMk1SandwichPartsItem, metadata: { apiName: "sourceArtifact" } },
-  manyForeignKeyProperty: "artifactId",
-});
-export const link7 = defineLink({
-  apiName: "artifact-to-products-mk1-sandwich-placements-item-7",
-  one: { object: ednArtifactIndex, metadata: { apiName: "itemsProductsMk1SandwichPlacementsItem" } },
-  toMany: { object: objProductsMk1SandwichPlacementsItem, metadata: { apiName: "sourceArtifact" } },
-  manyForeignKeyProperty: "artifactId",
-});
-export const link8 = defineLink({
-  apiName: "artifact-to-status-last-sim-decl-tick-entry-8",
-  one: { object: ednArtifactIndex, metadata: { apiName: "itemsStatusLastSimDeclTickEntry" } },
-  toMany: { object: objStatusLastSimDeclTickEntry, metadata: { apiName: "sourceArtifact" } },
-  manyForeignKeyProperty: "artifactId",
-});
-export const link9 = defineLink({
-  apiName: "artifact-to-status-review-ledger-entry-9",
-  one: { object: ednArtifactIndex, metadata: { apiName: "itemsStatusReviewLedgerEntry" } },
-  toMany: { object: objStatusReviewLedgerEntry, metadata: { apiName: "sourceArtifact" } },
-  manyForeignKeyProperty: "artifactId",
-});
-export const link10 = defineLink({
-  apiName: "artifact-to-status-rfq-queue-record-10",
-  one: { object: ednArtifactIndex, metadata: { apiName: "itemsStatusRfqQueueRecord" } },
-  toMany: { object: objStatusRfqQueueRecord, metadata: { apiName: "sourceArtifact" } },
-  manyForeignKeyProperty: "artifactId",
-});
-export const link11 = defineLink({
-  apiName: "artifact-to-status-sim-ledger-entry-11",
-  one: { object: ednArtifactIndex, metadata: { apiName: "itemsStatusSimLedgerEntry" } },
-  toMany: { object: objStatusSimLedgerEntry, metadata: { apiName: "sourceArtifact" } },
-  manyForeignKeyProperty: "artifactId",
-});
-
-// ── Typed OSDK Actions ─────────────────────────────────────────────
-export const registerEdnArtifactIndex = defineCreateObjectAction({
-  objectType: ednArtifactIndex,
-  apiName: "register-edn-artifact-index",
-  displayName: "Register EDN Artifact Index",
-  primaryKeyOption: "userInput",
-});
-export const createReadmeRecord = defineCreateObjectAction({
-  objectType: objReadmeRecord,
-  apiName: "create-readme-record",
-  displayName: "Create Readme Record",
-  primaryKeyOption: "userInput",
-});
-export const modifyReadmeRecord = defineModifyObjectAction({
-  objectType: objReadmeRecord,
-  apiName: "modify-readme-record",
-  displayName: "Modify Readme Record",
-});
-export const createKotodamaRecord = defineCreateObjectAction({
-  objectType: objKotodamaRecord,
-  apiName: "create-kotodama-record",
-  displayName: "Create Kotodama Record",
-  primaryKeyOption: "userInput",
-});
-export const modifyKotodamaRecord = defineModifyObjectAction({
-  objectType: objKotodamaRecord,
-  apiName: "modify-kotodama-record",
-  displayName: "Modify Kotodama Record",
-});
-export const createKotodamaBpmnProcessesItem = defineCreateObjectAction({
-  objectType: objKotodamaBpmnProcessesItem,
-  apiName: "create-kotodama-bpmn-processes-item",
-  displayName: "Create Kotodama :bpmn_processes Item",
-  primaryKeyOption: "userInput",
-});
-export const modifyKotodamaBpmnProcessesItem = defineModifyObjectAction({
-  objectType: objKotodamaBpmnProcessesItem,
-  apiName: "modify-kotodama-bpmn-processes-item",
-  displayName: "Modify Kotodama :bpmn_processes Item",
-});
-export const createMigrationRecord = defineCreateObjectAction({
-  objectType: objMigrationRecord,
-  apiName: "create-migration-record",
-  displayName: "Create Migration Record",
-  primaryKeyOption: "userInput",
-});
-export const modifyMigrationRecord = defineModifyObjectAction({
-  objectType: objMigrationRecord,
-  apiName: "modify-migration-record",
-  displayName: "Modify Migration Record",
-});
-export const createProductsMk1SandwichRecord = defineCreateObjectAction({
-  objectType: objProductsMk1SandwichRecord,
-  apiName: "create-products-mk1-sandwich-record",
-  displayName: "Create ProductsMk1Sandwich Record",
-  primaryKeyOption: "userInput",
-});
-export const modifyProductsMk1SandwichRecord = defineModifyObjectAction({
-  objectType: objProductsMk1SandwichRecord,
-  apiName: "modify-products-mk1-sandwich-record",
-  displayName: "Modify ProductsMk1Sandwich Record",
-});
-export const createProductsMk1SandwichPartsItem = defineCreateObjectAction({
-  objectType: objProductsMk1SandwichPartsItem,
-  apiName: "create-products-mk1-sandwich-parts-item",
-  displayName: "Create ProductsMk1Sandwich :parts Item",
-  primaryKeyOption: "userInput",
-});
-export const modifyProductsMk1SandwichPartsItem = defineModifyObjectAction({
-  objectType: objProductsMk1SandwichPartsItem,
-  apiName: "modify-products-mk1-sandwich-parts-item",
-  displayName: "Modify ProductsMk1Sandwich :parts Item",
-});
-export const createProductsMk1SandwichPlacementsItem = defineCreateObjectAction({
-  objectType: objProductsMk1SandwichPlacementsItem,
-  apiName: "create-products-mk1-sandwich-placements-item",
-  displayName: "Create ProductsMk1Sandwich :placements Item",
-  primaryKeyOption: "userInput",
-});
-export const modifyProductsMk1SandwichPlacementsItem = defineModifyObjectAction({
-  objectType: objProductsMk1SandwichPlacementsItem,
-  apiName: "modify-products-mk1-sandwich-placements-item",
-  displayName: "Modify ProductsMk1Sandwich :placements Item",
-});
-export const createStatusLastSimDeclTickEntry = defineCreateObjectAction({
-  objectType: objStatusLastSimDeclTickEntry,
-  apiName: "create-status-last-sim-decl-tick-entry",
-  displayName: "Create StatusLastSimDeclTick Entry",
-  primaryKeyOption: "userInput",
-});
-export const modifyStatusLastSimDeclTickEntry = defineModifyObjectAction({
-  objectType: objStatusLastSimDeclTickEntry,
-  apiName: "modify-status-last-sim-decl-tick-entry",
-  displayName: "Modify StatusLastSimDeclTick Entry",
-});
-export const createStatusReviewLedgerEntry = defineCreateObjectAction({
-  objectType: objStatusReviewLedgerEntry,
-  apiName: "create-status-review-ledger-entry",
-  displayName: "Create StatusReviewLedger Entry",
-  primaryKeyOption: "userInput",
-});
-export const modifyStatusReviewLedgerEntry = defineModifyObjectAction({
-  objectType: objStatusReviewLedgerEntry,
-  apiName: "modify-status-review-ledger-entry",
-  displayName: "Modify StatusReviewLedger Entry",
-});
-export const createStatusRfqQueueRecord = defineCreateObjectAction({
-  objectType: objStatusRfqQueueRecord,
-  apiName: "create-status-rfq-queue-record",
-  displayName: "Create StatusRfqQueue Record",
-  primaryKeyOption: "userInput",
-});
-export const modifyStatusRfqQueueRecord = defineModifyObjectAction({
-  objectType: objStatusRfqQueueRecord,
-  apiName: "modify-status-rfq-queue-record",
-  displayName: "Modify StatusRfqQueue Record",
-});
-export const createStatusSimLedgerEntry = defineCreateObjectAction({
-  objectType: objStatusSimLedgerEntry,
-  apiName: "create-status-sim-ledger-entry",
-  displayName: "Create StatusSimLedger Entry",
-  primaryKeyOption: "userInput",
-});
-export const modifyStatusSimLedgerEntry = defineModifyObjectAction({
-  objectType: objStatusSimLedgerEntry,
-  apiName: "modify-status-sim-ledger-entry",
-  displayName: "Modify StatusSimLedger Entry",
 });
