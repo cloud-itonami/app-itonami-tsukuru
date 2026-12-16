@@ -1,0 +1,30 @@
+{
+  "schema": "awai-repo-ci.v1",
+  "image": "awai-ci-node24:20261216",
+  "jobs": [
+    {
+      "id": "tsukuru-osdk",
+      "steps": [
+        {
+          "id": "step-5",
+          "run": "pnpm run osdk:all"
+        },
+        {
+          "id": "step-6",
+          "run": "pnpm run check"
+        },
+        {
+          "id": "step-7",
+          "run": "pnpm test"
+        },
+        {
+          "id": "step-8",
+          "run": "pnpm run test:cljc"
+        }
+      ],
+      "install": [
+        "pnpm install --frozen-lockfile"
+      ]
+    }
+  ]
+}
