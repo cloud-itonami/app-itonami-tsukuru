@@ -2,9 +2,41 @@ import { createClient, type Client } from "@osdk/client";
 import { type AuthenticatedActorPrincipal, LocalFoundryV2Engine } from "./local-foundry-v2";
 import { CANONICAL_BOT_PROFILE_ID } from "./semantic-ui-bridge";
 import { isTauriHostAvailable, tauriOsdkProxy } from "./tauri-ipc";
+import {
+  DEFAULT_YATAVERSE_SQL_URL,
+  YataverseSqlAdapterError,
+  assertSafeYataverseBaseUrl,
+  isLoopbackHostname,
+} from "./yataverse-sql-adapter";
 
-export const DEFAULT_TSUKURU_OSDK_URL = "http://127.0.0.1:8788";
+export const DEFAULT_TSUKURU_OSDK_URL = DEFAULT_YATAVERSE_SQL_URL;
+export const DEFAULT_TSUKURU_LOOPBACK_URL: string | null = null;
 export const DEFAULT_TSUKURU_ONTOLOGY_RID = "ri.ontology.yataverse.ontology.tsukuru";
+
+export function resolveExplicitLoopbackUrl(overrideUrl?: string | null): string | null {
+  let raw: string | null = null;
+  if (overrideUrl !== undefined) {
+    raw = overrideUrl === null ? null : overrideUrl.trim();
+  } else {
+    const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+    const fromEnv = viteEnv?.VITE_TSUKURU_LOOPBACK_URL;
+    if (typeof fromEnv === "string" && fromEnv.trim().length > 0) {
+      raw = fromEnv.trim();
+    }
+  }
+  if (!raw) {
+    return null;
+  }
+  const validated = assertSafeYataverseBaseUrl(raw, { allowLoopbackHttp: true });
+  const parsed = new URL(validated);
+  if (!isLoopbackHostname(parsed.hostname)) {
+    throw new YataverseSqlAdapterError(
+      "NON_LOOPBACK_ENDPOINT",
+      `Explicit loopback URL must point to a loopback host, got '${validated}'.`,
+    );
+  }
+  return validated;
+}
 
 /**
  * Test-only human principal fixture for isolated non-Tauri unit/UI tests (`preferTauriBridge: false`).
@@ -31,6 +63,8 @@ export interface TsukuruRouteState {
 export interface TsukuruClientBundle {
   client: Client;
   engine: LocalFoundryV2Engine;
+  baseUrl: string;
+  configuredLoopbackUrl: string | null;
   getRouteState: () => TsukuruRouteState;
   subscribeRoute: (listener: () => void) => () => void;
   clientForRoute: (route: TsukuruRoute) => Client;
@@ -130,6 +164,7 @@ function buildLocalInitWithPrincipal(
 
 export function createTsukuruOsdkClient(options?: {
   baseUrl?: string;
+  loopbackUrl?: string | null;
   ontologyRid?: string;
   engine?: LocalFoundryV2Engine;
   preferTauriBridge?: boolean;
@@ -138,7 +173,19 @@ export function createTsukuruOsdkClient(options?: {
   onRouteChange?: (state: TsukuruRouteState) => void;
 }): TsukuruClientBundle {
   const engine = options?.engine ?? new LocalFoundryV2Engine();
-  const baseUrl = options?.baseUrl ?? DEFAULT_TSUKURU_OSDK_URL;
+  const rawBaseUrl = options?.baseUrl ?? DEFAULT_TSUKURU_OSDK_URL;
+  let allowLoopbackBaseUrl = false;
+  if (options?.baseUrl !== undefined) {
+    try {
+      allowLoopbackBaseUrl = isLoopbackHostname(new URL(options.baseUrl.trim()).hostname);
+    } catch {
+      allowLoopbackBaseUrl = false;
+    }
+  }
+  const baseUrl = assertSafeYataverseBaseUrl(rawBaseUrl, {
+    allowLoopbackHttp: allowLoopbackBaseUrl,
+  });
+  const configuredLoopbackUrl = resolveExplicitLoopbackUrl(options?.loopbackUrl);
   const ontologyRid = options?.ontologyRid ?? DEFAULT_TSUKURU_ONTOLOGY_RID;
   const localFetch = engine.createFetch();
   const allowDirectInprocessFallback = options?.preferTauriBridge === false;
@@ -340,6 +387,8 @@ export function createTsukuruOsdkClient(options?: {
   return {
     client,
     engine,
+    baseUrl,
+    configuredLoopbackUrl,
     getRouteState: () => routeState,
     subscribeRoute: (listener) => {
       routeListeners.add(listener);

@@ -1565,7 +1565,7 @@ export class LocalFoundryV2Engine {
           : input instanceof URL
             ? input.toString()
             : input.url;
-      const url = new URL(urlStr, "http://127.0.0.1:8788");
+      const url = new URL(urlStr, "https://yataverse.com");
       const method = (init?.method ?? "GET").toUpperCase();
       const parsedBody =
         typeof init?.body === "string" && init.body.trim().length > 0

@@ -25,7 +25,7 @@ export interface TauriOsdkProxyResponse {
 export interface TsukuruHostStatusSnapshot {
   appId: string;
   ontologyRid: string;
-  loopbackEndpoint: string;
+  loopbackEndpoint: string | null;
   authenticated: boolean;
   objectCounts: Record<string, number>;
   checkedAt: string;

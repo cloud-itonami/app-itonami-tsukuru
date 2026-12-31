@@ -44,6 +44,15 @@ import {
 } from "../lib/semantic-ui-bridge";
 import type { TsukuruClientBundle, TsukuruRouteState } from "../lib/tsukuru-osdk-client";
 import {
+  type GlobalManufacturerCandidateRow,
+  type GleifEntityLookupRow,
+  SANCTIONS_PRE_SCREENING_DISCLAIMER,
+  type SanctionsScreeningHitRow,
+  type SupplierProvenanceBadge,
+  type YataverseSqlAdapter,
+  createYataverseSqlAdapter,
+} from "../lib/yataverse-sql-adapter";
+import {
   TsukuruActionConfirmDialog,
   type TsukuruValidationPreview,
 } from "./TsukuruActionConfirmDialog";
@@ -148,13 +157,45 @@ export function extractValidationPreview(
   return { valid: true, previewLines };
 }
 
-export interface TsukuruAppProps {
-  bundle: TsukuruClientBundle;
+function provenanceBadgeClass(badge: SupplierProvenanceBadge): string {
+  if (badge === "observed-public-registry") {
+    return "tsukuru-badge tsukuru-badge--info";
+  }
+  if (badge === "sanctions-review-hit") {
+    return "tsukuru-badge tsukuru-badge--danger";
+  }
+  return "tsukuru-badge tsukuru-badge--warn";
 }
 
-export function TsukuruApp({ bundle }: TsukuruAppProps) {
+function formatProvenanceBadgeLabel(badge: SupplierProvenanceBadge): string {
+  switch (badge) {
+    case "demo-seed":
+      return "demo-seed (架空デモ / ontology/seed.ts)";
+    case "candidate-unverified":
+      return "candidate-unverified (未オンボード候補)";
+    case "observed-public-registry":
+      return "observed-public-registry (公開台帳メタデータ)";
+    case "sanctions-review-hit":
+      return "sanctions-review-hit (事前確認シグナル)";
+    case "unmeasured":
+      return "unmeasured (未計測・CID 未添付)";
+  }
+}
+
+type YataverseSqlViewKind = "candidates" | "gleif" | "sanctions";
+
+export interface TsukuruAppProps {
+  bundle: TsukuruClientBundle;
+  yataverseSqlAdapter?: YataverseSqlAdapter;
+}
+
+export function TsukuruApp({ bundle, yataverseSqlAdapter }: TsukuruAppProps) {
   const { resolvedTheme, setTheme } = useOsdkTheme();
   const observableClient = useObservableClient();
+  const sqlAdapter = useMemo(
+    () => yataverseSqlAdapter ?? createYataverseSqlAdapter(),
+    [yataverseSqlAdapter],
+  );
   const [tab, setTab] = useState<TabKey>("catalog-suppliers");
   const [routeState, setRouteState] = useState<TsukuruRouteState>(bundle.getRouteState());
 
@@ -162,6 +203,20 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
   const [catalogSearch, setCatalogSearch] = useState("");
   const [fulfillmentFilter, setFulfillmentFilter] = useState("all");
   const [incotermFilter, setIncotermFilter] = useState("all");
+
+  // Yataverse Ontology SQL read-only discovery state (explicit user trigger only; never falls back to demo-seed)
+  const [sqlCountry, setSqlCountry] = useState("");
+  const [sqlIsic, setSqlIsic] = useState("");
+  const [sqlQueryText, setSqlQueryText] = useState("");
+  const [sqlLoading, setSqlLoading] = useState(false);
+  const [sqlError, setSqlError] = useState<string | null>(null);
+  const [sqlActiveKind, setSqlActiveKind] = useState<YataverseSqlViewKind | null>(null);
+  const [sqlCandidateRows, setSqlCandidateRows] = useState<GlobalManufacturerCandidateRow[]>([]);
+  const [sqlGleifRows, setSqlGleifRows] = useState<GleifEntityLookupRow[]>([]);
+  const [sqlSanctionsRows, setSqlSanctionsRows] = useState<SanctionsScreeningHitRow[]>([]);
+  const [sqlSanctionsStatus, setSqlSanctionsStatus] = useState<
+    "sanctions-review-hit" | "no-hit-in-indexed-public-lists" | null
+  >(null);
 
   // RFQ creation / artifact attach state
   const [newRfqMode, setNewRfqMode] = useState("mto");
@@ -270,6 +325,81 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
   const refreshAll = useCallback(async () => {
     await observableClient.invalidateAll();
   }, [observableClient]);
+
+  const runSqlCandidatesQuery = useCallback(async () => {
+    setSqlLoading(true);
+    setSqlError(null);
+    setSqlActiveKind("candidates");
+    setSqlGleifRows([]);
+    setSqlSanctionsRows([]);
+    setSqlSanctionsStatus(null);
+    try {
+      const res = await sqlAdapter.queryGlobalManufacturerCandidates({
+        countryIso2: sqlCountry || undefined,
+        isicPrefix: sqlIsic || undefined,
+        searchTerm: sqlQueryText || undefined,
+        limit: 25,
+      });
+      setSqlCandidateRows(res.rows);
+    } catch (err) {
+      setSqlCandidateRows([]);
+      setSqlError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSqlLoading(false);
+    }
+  }, [sqlAdapter, sqlCountry, sqlIsic, sqlQueryText]);
+
+  const runSqlGleifQuery = useCallback(async () => {
+    setSqlLoading(true);
+    setSqlError(null);
+    setSqlActiveKind("gleif");
+    setSqlCandidateRows([]);
+    setSqlSanctionsRows([]);
+    setSqlSanctionsStatus(null);
+    const trimmed = sqlQueryText.trim();
+    const looksLikeLei = /^[0-9A-Za-z]{20}$/.test(trimmed);
+    try {
+      const res = await sqlAdapter.queryGleifEntityLookup({
+        lei: looksLikeLei ? trimmed.toUpperCase() : undefined,
+        legalName: !looksLikeLei ? trimmed : undefined,
+        countryIso2: sqlCountry || undefined,
+        limit: 25,
+      });
+      setSqlGleifRows(res.rows);
+    } catch (err) {
+      setSqlGleifRows([]);
+      setSqlError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSqlLoading(false);
+    }
+  }, [sqlAdapter, sqlCountry, sqlQueryText]);
+
+  const runSqlSanctionsQuery = useCallback(async () => {
+    setSqlLoading(true);
+    setSqlError(null);
+    setSqlActiveKind("sanctions");
+    setSqlCandidateRows([]);
+    setSqlGleifRows([]);
+    setSqlSanctionsStatus(null);
+    const trimmed = sqlQueryText.trim();
+    const looksLikeLei = /^[0-9A-Za-z]{20}$/.test(trimmed);
+    try {
+      const res = await sqlAdapter.querySanctionsScreeningPreview({
+        lei: looksLikeLei ? trimmed.toUpperCase() : undefined,
+        legalName: !looksLikeLei ? trimmed : undefined,
+        countryIso2: sqlCountry || undefined,
+        limit: 25,
+      });
+      setSqlSanctionsRows(res.rows);
+      setSqlSanctionsStatus(res.status);
+    } catch (err) {
+      setSqlSanctionsRows([]);
+      setSqlSanctionsStatus(null);
+      setSqlError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSqlLoading(false);
+    }
+  }, [sqlAdapter, sqlCountry, sqlQueryText]);
 
   useEffect(() => {
     const unsubEngine = bundle.engine.subscribe(() => {
@@ -633,15 +763,16 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                 )}
               </section>
 
-              <section className="tsukuru-card">
-                <h2>サプライヤー一覧（架空のデモ・自己申告データ）</h2>
+              <section className="tsukuru-card" aria-label="デモシードサプライヤー一覧">
+                <h2>サプライヤー一覧（架空のデモ・自己申告データ / demo-seed）</h2>
                 <p className="tsukuru-muted">
-                  初期表示のサプライヤーは架空のデモデータであり、各項目は本人の自己申告（未検証）です。輸出管理と制裁の確認は利用者の責任であり、本画面の表示は法的判断ではありません。
+                  初期表示のサプライヤーは <code>ontology/seed.ts</code> 由来の架空デモデータ（<code>demo-seed</code>）であり、各項目は本人の自己申告（未検証）です。Yataverse Ontology SQL 照会結果とは明確に分離されています。輸出管理と制裁の確認は利用者の責任であり、本画面の表示は法的判断ではありません。
                 </p>
                 <div className="tsukuru-table-wrap">
                   <table className="tsukuru-table">
                     <thead>
                       <tr>
+                        <th>来歴 (Provenance)</th>
                         <th>サプライヤー / DID</th>
                         <th>申告区分（未検証）</th>
                         <th>制裁・輸出管理（未審査／自己申告）</th>
@@ -651,6 +782,10 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                     <tbody>
                       {data.suppliers.map((sup) => (
                         <tr key={String(sup.supplierId)}>
+                          <td>
+                            <span className={provenanceBadgeClass("demo-seed")}>demo-seed</span>
+                            <div className="tsukuru-muted">架空デモ / ontology/seed.ts</div>
+                          </td>
                           <td>
                             <strong>{String(sup.legalName)}</strong>
                             <div className="tsukuru-mono tsukuru-muted">{String(sup.did)}</div>
@@ -682,6 +817,254 @@ export function TsukuruApp({ bundle }: TsukuruAppProps) {
                     </tbody>
                   </table>
                 </div>
+              </section>
+
+              <section className="tsukuru-card" aria-label="Yataverse Ontology SQL 候補照会">
+                <h2>Yataverse Ontology SQL 照会（読み取り専用・未オンボード候補）</h2>
+                <div className="tsukuru-header-controls" style={{ marginBottom: "0.5rem" }}>
+                  <span className="tsukuru-badge tsukuru-badge--info">
+                    sourcePlane: yataverse-ontology-sql
+                  </span>
+                  <span className="tsukuru-badge tsukuru-badge--info">
+                    read-only SELECT/WITH · b2BackedOnly · r2Used: false
+                  </span>
+                  <span className="tsukuru-badge tsukuru-badge--warn">
+                    piiExcluded · fullTextBytesHeld: 0 · proposalOnly
+                  </span>
+                </div>
+                <p className="tsukuru-muted">
+                  公開レジストリ・ディレクトリ由来の参照シャード（<code>tsukuru-candidates</code> / <code>wave10</code> GLEIF・NTA・SEC / <code>renkei-er</code>）を明示操作で読み取り専用照会します。取得行は未オンボード候補（<code>onboarded: false</code> / <code>laborProvenance: unknown</code> / <code>contactAuthority: false</code>）であり、上記の架空デモ（<code>demo-seed</code>）とは別データです。オフライン・エラー時に <code>demo-seed</code> へ自動フォールバックしません。制裁事前照会の結果は「{SANCTIONS_PRE_SCREENING_DISCLAIMER}」です。
+                </p>
+                <div className="tsukuru-action-row">
+                  <div className="tsukuru-field">
+                    <label htmlFor="tsukuru-ysql-country">国コード (ISO-2)</label>
+                    <input
+                      id="tsukuru-ysql-country"
+                      className="tsukuru-input"
+                      type="text"
+                      value={sqlCountry}
+                      placeholder="例: JP, DE, US"
+                      onChange={(e) => setSqlCountry(e.target.value)}
+                    />
+                  </div>
+                  <div className="tsukuru-field">
+                    <label htmlFor="tsukuru-ysql-isic">ISIC プレフィックス</label>
+                    <input
+                      id="tsukuru-ysql-isic"
+                      className="tsukuru-input"
+                      type="text"
+                      value={sqlIsic}
+                      placeholder="例: 2591"
+                      onChange={(e) => setSqlIsic(e.target.value)}
+                    />
+                  </div>
+                  <div className="tsukuru-field" style={{ minWidth: "240px" }}>
+                    <label htmlFor="tsukuru-ysql-query">企業名 / 検索語 / LEI</label>
+                    <input
+                      id="tsukuru-ysql-query"
+                      className="tsukuru-input"
+                      type="text"
+                      value={sqlQueryText}
+                      placeholder="例: Precision または 20桁 LEI"
+                      onChange={(e) => setSqlQueryText(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <div className="tsukuru-action-row">
+                  <button
+                    type="button"
+                    className="tsukuru-btn tsukuru-btn--primary"
+                    disabled={sqlLoading}
+                    onClick={() => void runSqlCandidatesQuery()}
+                  >
+                    グローバル製造候補を照会 (Yataverse SQL)
+                  </button>
+                  <button
+                    type="button"
+                    className="tsukuru-btn"
+                    disabled={sqlLoading}
+                    onClick={() => void runSqlGleifQuery()}
+                  >
+                    GLEIF 法人照会 (LEI / 名称)
+                  </button>
+                  <button
+                    type="button"
+                    className="tsukuru-btn"
+                    disabled={sqlLoading}
+                    onClick={() => void runSqlSanctionsQuery()}
+                  >
+                    制裁事前シグナル照会 (pre-screening)
+                  </button>
+                </div>
+
+                {sqlLoading && (
+                  <div role="status" className="tsukuru-status">
+                    Yataverse Ontology SQL を読み取り専用照会中... ({sqlAdapter.baseUrl})
+                  </div>
+                )}
+
+                {sqlError && (
+                  <div role="alert" className="tsukuru-alert">
+                    Yataverse Ontology SQL 照会失敗 (demo-seed への自動フォールバックなし): {sqlError}
+                  </div>
+                )}
+
+                {!sqlLoading && !sqlError && sqlActiveKind === "candidates" && (
+                  <div className="tsukuru-table-wrap" style={{ marginTop: "0.75rem" }}>
+                    <table className="tsukuru-table">
+                      <thead>
+                        <tr>
+                          <th>来歴バッジ (Provenance)</th>
+                          <th>候補法人 / EID</th>
+                          <th>国 / ISIC / LEI</th>
+                          <th>dataset / dataSourceKind / basisCid</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {sqlCandidateRows.length === 0 ? (
+                          <tr>
+                            <td colSpan={4} className="tsukuru-muted">
+                              該当候補は 0 件です（未オンボード候補・demo-seed 混入なし）。
+                            </td>
+                          </tr>
+                        ) : (
+                          sqlCandidateRows.map((row) => (
+                            <tr key={row.eid}>
+                              <td>
+                                <span className={provenanceBadgeClass(row.provenance.provenanceBadge)}>
+                                  {row.provenance.provenanceBadge}
+                                </span>
+                                <div className="tsukuru-muted">
+                                  {formatProvenanceBadgeLabel(row.provenance.provenanceBadge)}
+                                </div>
+                              </td>
+                              <td>
+                                <strong>{row.legalName}</strong>
+                                <div className="tsukuru-mono tsukuru-muted">{row.eid}</div>
+                                <div className="tsukuru-muted">
+                                  未オンボード (onboarded: false) · laborProvenance: {row.provenance.laborProvenance}
+                                </div>
+                              </td>
+                              <td>
+                                {row.countryIso2 ?? "unmeasured"} / ISIC {row.isicCode ?? "unmeasured"}
+                                <div className="tsukuru-mono tsukuru-muted">
+                                  LEI: {row.leiCode ?? "none"}
+                                </div>
+                              </td>
+                              <td className="tsukuru-mono">
+                                {row.provenance.sourceDataset} / {row.provenance.dataSourceKind}
+                                <div className="tsukuru-muted">
+                                  basisCid: {row.provenance.basisCid ?? "unmeasured"}
+                                </div>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {!sqlLoading && !sqlError && sqlActiveKind === "gleif" && (
+                  <div className="tsukuru-table-wrap" style={{ marginTop: "0.75rem" }}>
+                    <table className="tsukuru-table">
+                      <thead>
+                        <tr>
+                          <th>来歴バッジ (Provenance)</th>
+                          <th>法人名 / EID</th>
+                          <th>LEI / 国 / 状態</th>
+                          <th>basisCid / dataset</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {sqlGleifRows.length === 0 ? (
+                          <tr>
+                            <td colSpan={4} className="tsukuru-muted">
+                              該当する GLEIF レコードは 0 件です。
+                            </td>
+                          </tr>
+                        ) : (
+                          sqlGleifRows.map((row) => (
+                            <tr key={row.eid}>
+                              <td>
+                                <span className={provenanceBadgeClass(row.provenance.provenanceBadge)}>
+                                  {row.provenance.provenanceBadge}
+                                </span>
+                              </td>
+                              <td>
+                                <strong>{row.legalName}</strong>
+                                <div className="tsukuru-mono tsukuru-muted">{row.eid}</div>
+                              </td>
+                              <td>
+                                <span className="tsukuru-mono">{row.lei ?? "unmeasured"}</span>
+                                <div className="tsukuru-muted">
+                                  {row.countryIso2 ?? "unmeasured"} · {row.entityStatus ?? "unmeasured"}
+                                </div>
+                              </td>
+                              <td className="tsukuru-mono">
+                                {row.provenance.sourceDataset}
+                                <div className="tsukuru-muted">
+                                  basisCid: {row.provenance.basisCid ?? "unmeasured"}
+                                </div>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {!sqlLoading && !sqlError && sqlActiveKind === "sanctions" && (
+                  <div style={{ marginTop: "0.75rem" }}>
+                    <div role="status" className="tsukuru-status">
+                      事前照会ステータス: {sqlSanctionsStatus ?? "unmeasured"} — {SANCTIONS_PRE_SCREENING_DISCLAIMER}
+                    </div>
+                    <div className="tsukuru-table-wrap" style={{ marginTop: "0.5rem" }}>
+                      <table className="tsukuru-table">
+                        <thead>
+                          <tr>
+                            <th>来歴バッジ (Provenance)</th>
+                            <th>対象名 / EID</th>
+                            <th>出典リスト / 国</th>
+                            <th>basisCid / 注記</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {sqlSanctionsRows.length === 0 ? (
+                            <tr>
+                              <td colSpan={4} className="tsukuru-muted">
+                                公開索引上のヒットは 0 件です（{SANCTIONS_PRE_SCREENING_DISCLAIMER}）。
+                              </td>
+                            </tr>
+                          ) : (
+                            sqlSanctionsRows.map((row) => (
+                              <tr key={row.eid}>
+                                <td>
+                                  <span className={provenanceBadgeClass(row.provenance.provenanceBadge)}>
+                                    {row.provenance.provenanceBadge}
+                                  </span>
+                                </td>
+                                <td>
+                                  <strong>{row.entityName}</strong>
+                                  <div className="tsukuru-mono tsukuru-muted">{row.eid}</div>
+                                </td>
+                                <td>
+                                  {row.listSource ?? "unmeasured"}
+                                  <div className="tsukuru-muted">{row.countryIso2 ?? "unmeasured"}</div>
+                                </td>
+                                <td className="tsukuru-mono">
+                                  {row.provenance.basisCid ?? "unmeasured"}
+                                  <div className="tsukuru-muted">{row.disclaimer}</div>
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
               </section>
             </>
           ),

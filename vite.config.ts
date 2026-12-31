@@ -25,8 +25,34 @@ function ontologicUiuxBuildGate(): PluginOption {
   };
 }
 
+function resolveDevProxyTarget(rawTarget?: string): string | null {
+  const trimmed = rawTarget?.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const parsed = new URL(trimmed);
+  if (parsed.username || parsed.password) {
+    throw new Error(
+      "URL_CREDENTIALS_FORBIDDEN: VITE_TSUKURU_OSDK_PROXY_TARGET must not embed credentials.",
+    );
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host === "gftd.co.jp" || host.endsWith(".gftd.co.jp") || host.includes(".gftd.")) {
+    throw new Error(
+      `GFTD_HOST_FORBIDDEN: VITE_TSUKURU_OSDK_PROXY_TARGET cannot target excluded host '${host}'.`,
+    );
+  }
+  if (parsed.port === "8788") {
+    throw new Error(
+      "YATAVERSE_PORT_8788_FORBIDDEN: Port 8788 is reserved for local OSDK server isolation and must never be targeted.",
+    );
+  }
+  return trimmed.replace(/\/+$/, "");
+}
+
 export default defineConfig(async () => {
   const plugins: PluginOption[] = [react(), ontologicUiuxBuildGate()];
+  const proxyTarget = resolveDevProxyTarget(process.env.VITE_TSUKURU_OSDK_PROXY_TARGET);
 
   if (process.env.VITE_OSDK_DEVTOOLS === "1") {
     const { osdkDevTools } = await import("@osdk/react-devtools/vite");
@@ -51,18 +77,22 @@ export default defineConfig(async () => {
         ),
       },
     },
-    server: {
-      proxy: {
-        "/api": {
-          target: "http://127.0.0.1:8788",
-          changeOrigin: true,
-        },
-        "/ontologySubscriptions": {
-          target: "http://127.0.0.1:8788",
-          ws: true,
-          changeOrigin: true,
-        },
-      },
-    },
+    ...(proxyTarget
+      ? {
+          server: {
+            proxy: {
+              "/api": {
+                target: proxyTarget,
+                changeOrigin: true,
+              },
+              "/ontologySubscriptions": {
+                target: proxyTarget,
+                ws: true,
+                changeOrigin: true,
+              },
+            },
+          },
+        }
+      : {}),
   };
 });
