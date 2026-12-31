@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
+#[cfg(all(target_os = "macos", not(test)))]
 use std::process::Command;
 use std::sync::RwLock;
 use std::time::Duration;
@@ -76,18 +77,18 @@ impl AuthenticatedHostPrincipal {
 }
 
 pub struct OsdkBridge {
-    loopback_url: String,
+    loopback_url: Option<String>,
     live_trade_wire_enabled: bool,
     host_principal: RwLock<Option<AuthenticatedHostPrincipal>>,
 }
 
 impl Default for OsdkBridge {
     fn default() -> Self {
-        // Startup MUST begin unauthenticated; protected native IPC fails closed
-        // with 403 MISSING_ACTOR_PRINCIPAL until a verified host-session provider
-        // is wired in the follow-up AWAI-4003 PR.
+        // Startup MUST begin unauthenticated with no default loopback target (fail-closed;
+        // reserved port 8788 is never targeted). Protected native IPC fails closed with
+        // 403 MISSING_ACTOR_PRINCIPAL until a verified host-session provider is wired.
         Self {
-            loopback_url: "http://127.0.0.1:8788".to_string(),
+            loopback_url: None,
             live_trade_wire_enabled: false,
             host_principal: RwLock::new(None),
         }
@@ -103,7 +104,7 @@ impl OsdkBridge {
         let validated = gate::validate_loopback_url(loopback_url)
             .map_err(|e| format!("{}: {}", e.code, e.message))?;
         Ok(Self {
-            loopback_url: validated,
+            loopback_url: Some(validated),
             live_trade_wire_enabled: false,
             host_principal: RwLock::new(None),
         })
@@ -117,7 +118,7 @@ impl OsdkBridge {
         let validated = gate::validate_loopback_url(loopback_url)
             .map_err(|e| format!("{}: {}", e.code, e.message))?;
         Ok(Self {
-            loopback_url: validated,
+            loopback_url: Some(validated),
             live_trade_wire_enabled: false,
             host_principal: RwLock::new(host_principal),
         })
@@ -277,12 +278,12 @@ impl OsdkBridge {
         Self::validate_principal_fields(raw)
     }
 
-    pub fn endpoint(&self) -> &str {
-        &self.loopback_url
+    pub fn endpoint(&self) -> Option<&str> {
+        self.loopback_url.as_deref()
     }
 
-    fn read_keychain_token(&self) -> Option<String> {
-        #[cfg(target_os = "macos")]
+    fn read_keychain_token(&self, authority: &str) -> Option<String> {
+        #[cfg(all(target_os = "macos", not(test)))]
         {
             let output = Command::new("security")
                 .args([
@@ -290,7 +291,7 @@ impl OsdkBridge {
                     "-s",
                     "yataverse-osdk-loopback",
                     "-a",
-                    "127.0.0.1:8788",
+                    authority,
                     "-w",
                 ])
                 .output()
@@ -303,8 +304,9 @@ impl OsdkBridge {
             }
             None
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(any(not(target_os = "macos"), test))]
         {
+            let _ = authority;
             None
         }
     }
@@ -758,8 +760,11 @@ impl OsdkBridge {
         path: &str,
         body: Option<&Value>,
     ) -> Result<(u16, Value), String> {
-        let authority = self
-            .loopback_url
+        let raw_url = self.loopback_url.as_deref().ok_or_else(|| {
+            "loopback endpoint unconfigured (fail-closed; explicit non-8788 loopback URL required)"
+                .to_string()
+        })?;
+        let authority = raw_url
             .strip_prefix("http://")
             .ok_or_else(|| "invalid loopback url".to_string())?;
         let addr: SocketAddr = authority
@@ -783,7 +788,7 @@ impl OsdkBridge {
         if !body_bytes.is_empty() {
             header.push_str("Content-Type: application/json\r\n");
         }
-        if let Some(token) = self.read_keychain_token() {
+        if let Some(token) = self.read_keychain_token(authority) {
             header.push_str(&format!("Authorization: Bearer {token}\r\n"));
         }
         header.push_str(&format!(
@@ -1618,5 +1623,23 @@ mod tests {
             "X-Tsukuru-Bot-Profile-Id: {}\r\n",
             gate::CANONICAL_BOT_PROFILE_ID
         )));
+    }
+
+    #[test]
+    fn default_bridge_has_no_loopback_target_and_rejects_port_8788() {
+        let default_bridge = OsdkBridge::default();
+        assert!(default_bridge.endpoint().is_none());
+
+        let err_v4 = OsdkBridge::new("http://127.0.0.1:8788").err().unwrap();
+        assert!(
+            err_v4.contains("YATAVERSE_PORT_8788_FORBIDDEN"),
+            "unexpected err_v4={err_v4}"
+        );
+
+        let err_v6 = OsdkBridge::new("http://[::1]:8788").err().unwrap();
+        assert!(
+            err_v6.contains("YATAVERSE_PORT_8788_FORBIDDEN"),
+            "unexpected err_v6={err_v6}"
+        );
     }
 }

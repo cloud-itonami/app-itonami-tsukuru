@@ -34,11 +34,23 @@ pub fn validate_loopback_url(raw_url: &str) -> Result<String, GateViolation> {
         ));
     }
     let is_ipv4_loopback = if let Some(port_str) = after_scheme.strip_prefix("127.0.0.1:") {
+        if port_str == "8788" {
+            return Err(GateViolation::new(
+                "YATAVERSE_PORT_8788_FORBIDDEN",
+                "Port 8788 is reserved for local Yataverse OSDK server isolation and must never be targeted (ADR-0038).",
+            ));
+        }
         matches!(port_str.parse::<u16>(), Ok(1..=65535))
     } else {
         after_scheme == "127.0.0.1"
     };
     let is_ipv6_loopback = if let Some(port_str) = after_scheme.strip_prefix("[::1]:") {
+        if port_str == "8788" {
+            return Err(GateViolation::new(
+                "YATAVERSE_PORT_8788_FORBIDDEN",
+                "Port 8788 is reserved for local Yataverse OSDK server isolation and must never be targeted (ADR-0038).",
+            ));
+        }
         matches!(port_str.parse::<u16>(), Ok(1..=65535))
     } else {
         after_scheme == "[::1]"
@@ -361,10 +373,22 @@ mod tests {
 
     #[test]
     fn loopback_and_kagitaba_guards_enforce_boundaries() {
-        assert!(validate_loopback_url("http://127.0.0.1:8788").is_ok());
-        assert!(validate_loopback_url("http://[::1]:8788").is_ok());
-        assert!(validate_loopback_url("https://127.0.0.1:8788").is_err());
-        assert!(validate_loopback_url("http://127.0.0.1@evil.example:8788").is_err());
+        assert_eq!(
+            validate_loopback_url("http://127.0.0.1:8788")
+                .unwrap_err()
+                .code,
+            "YATAVERSE_PORT_8788_FORBIDDEN"
+        );
+        assert_eq!(
+            validate_loopback_url("http://[::1]:8788")
+                .unwrap_err()
+                .code,
+            "YATAVERSE_PORT_8788_FORBIDDEN"
+        );
+        assert!(validate_loopback_url("http://127.0.0.1:18789").is_ok());
+        assert!(validate_loopback_url("http://[::1]:18789").is_ok());
+        assert!(validate_loopback_url("https://127.0.0.1:18789").is_err());
+        assert!(validate_loopback_url("http://127.0.0.1@evil.example:18789").is_err());
 
         assert!(validate_kagitaba_ref("kagitaba://buyer-self-vault/payment-intent-01").is_ok());
         let dynamic_pem = concat!("-----BEGIN ", "PRIVATE KEY-----\nMII...");

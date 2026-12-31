@@ -13,10 +13,20 @@
   },
   "operations": [
     {
+      "id": "yataverse.ontology.sql.read",
+      "endpoint": "https://yataverse.com",
+      "mode": "read-only",
+      "consent": "public-registry-read-only",
+      "dataCategories": ["public-registry-metadata", "candidate-unverified"]
+    },
+    {
       "id": "yataverse.osdk.loopback",
-      "endpoint": "http://127.0.0.1:8788",
+      "endpoint": null,
+      "defaultWire": "fail-closed",
+      "forbiddenPorts": [8788],
       "consent": "loopback-session",
-      "dataCategories": ["b2b-rfq", "catalog", "audit"]
+      "dataCategories": ["b2b-rfq", "catalog", "audit"],
+      "note": "Explicit non-8788 loopback host configuration is required; reserved port 8788 is rejected fail-closed (ADR-0038)."
     },
     {
       "id": "tsukuru.supplier.rfq-dispatch",

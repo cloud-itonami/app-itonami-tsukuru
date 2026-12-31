@@ -14,7 +14,7 @@
 
 ## 2. 公開・本番切替ゲート
 
-1. **Yataverse OSDK Server (`127.0.0.1:8788`)**: `ri.ontology.yataverse.ontology.tsukuru` 登録及びスキーマ整合確認。
+1. **Yataverse Ontology SQL 読取面 & OSDK ループバック構成**: 公開レジストリ候補照会（読み取り専用 `SELECT`/`WITH`）は `https://yataverse.com`（`src/lib/yataverse-sql-adapter.ts`）を使用し、ループバック OSDK 接続先既定値は `null`（fail-closed、明示指定必須）としています。予約非干渉ポート `8788`（旧既定 `127.0.0.1:8788`）は退職済みかつ fail-closed 拒否（`YATAVERSE_PORT_8788_FORBIDDEN`、ADR-0038）です。
 2. **ビルド・ネイティブ検証 (`AWAI-3247`)**: `pnpm run build` (`vite build`)、`cargo test --manifest-path src-tauri/Cargo.toml`、Android `x86_64`/`arm64` デバッグ APK ビルド・SHA-256 記録。
 3. **隔離・実機 QA & Store 登録 (`AWAI-3248`)**: Web/Tauri WebView・Android 実機確認及び Itonami Store カタログ登録。
 4. **法務・意思決定レビュー**: ISIC 4610 仲介境界・非預託遅延支払意図境界・未審査/自己申告表示・運営法人表示（`Legal #480` / `#674`）確認後、PR マージ及び `yataverse site-pack` + `car-put` + オーナーによる `_dnslink.tsukuru.itonami.app` 切替・bot 起動判断。

@@ -34,7 +34,7 @@ impl TsukuruHostState {
         TsukuruHostStatus {
             app_id: "tsukuru".to_string(),
             ontology_rid: "ri.ontology.yataverse.ontology.tsukuru".to_string(),
-            loopback_endpoint: self.bridge.endpoint().to_string(),
+            loopback_endpoint: self.bridge.endpoint().map(str::to_string),
             authenticated: self.bridge.is_authenticated(),
             object_counts: self.store.counts_summary(),
             checked_at: chrono::Utc::now().to_rfc3339(),
@@ -52,7 +52,7 @@ impl TsukuruHostState {
 pub struct TsukuruHostStatus {
     pub app_id: String,
     pub ontology_rid: String,
-    pub loopback_endpoint: String,
+    pub loopback_endpoint: Option<String>,
     pub authenticated: bool,
     pub object_counts: HashMap<String, usize>,
     pub checked_at: String,
@@ -93,6 +93,7 @@ mod tests {
     fn startup_fails_closed_unauthenticated_and_enforces_boundaries_under_test_host_principal() {
         let state = TsukuruHostState::startup_unauthenticated();
         assert!(!state.host_status().authenticated);
+        assert!(state.host_status().loopback_endpoint.is_none());
         assert!(state.bridge.host_principal().is_none());
 
         // Exact production startup path: BOTH local-inprocess and yataverse-loopback fail closed

@@ -192,6 +192,12 @@
     border-color: var(--itonami-intent-success);
   }
 
+  .tsukuru-badge--info {
+    background: var(--itonami-intent-info-bg);
+    color: var(--itonami-intent-info);
+    border-color: var(--itonami-intent-info);
+  }
+
   .tsukuru-badge--warn {
     background: var(--itonami-intent-warn-bg);
     color: var(--itonami-intent-warn);

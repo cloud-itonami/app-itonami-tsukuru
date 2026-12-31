@@ -1,18 +1,22 @@
-import { describe, expect, it } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ItonamiOsdkRoot } from "../components/ItonamiOsdkRoot";
 import { TsukuruActionConfirmDialog } from "../components/TsukuruActionConfirmDialog";
 import { TsukuruApp } from "../components/TsukuruApp";
 import { DEFAULT_HUMAN_PRINCIPAL, createTsukuruOsdkClient } from "../lib/tsukuru-osdk-client";
+import {
+  type YataverseSqlAdapter,
+  createYataverseSqlAdapter,
+} from "../lib/yataverse-sql-adapter";
 
-function renderTsukuru() {
+function renderTsukuru(yataverseSqlAdapter?: YataverseSqlAdapter) {
   const bundle = createTsukuruOsdkClient({
     preferTauriBridge: false,
     principal: DEFAULT_HUMAN_PRINCIPAL,
   });
   render(
     <ItonamiOsdkRoot client={bundle.client} defaultTheme="light">
-      <TsukuruApp bundle={bundle} />
+      <TsukuruApp bundle={bundle} yataverseSqlAdapter={yataverseSqlAdapter} />
     </ItonamiOsdkRoot>,
   );
   return bundle;
@@ -323,5 +327,133 @@ describe("Tsukuru B2B Procurement Draft & Comparison UI + OSDK Action Confirmati
       expect(screen.getByRole("status")).toHaveTextContent(/遅延更新テスト/);
     });
     expect(committed).toBe(1);
+  });
+
+  it("separates demo-seed rows from read-only Yataverse Ontology SQL candidates, sanctions hits, and fail-closed errors", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            rows: [
+              {
+                eid: "cand:osaka-01",
+                class: ":tsukuru/CandidateManufacturer",
+                domain: "tsukuru-candidates",
+                name: "Kansai Precision Candidate",
+                country_iso2: "JP",
+                rel_path: "isic:2591/jp",
+                source_cid: "bafkreicand01",
+              },
+              {
+                eid: "sekai:lei:353800LIVE0000000002",
+                class: ":sekai-hojin/SekaiHojinKihon",
+                domain: "wave10",
+                name: "Nagoya Gear Mfg Corp",
+                country_iso2: "JP",
+                external_id: "lei:353800LIVE0000000002",
+                rel_path: "gleif/isic:2591/jp",
+                source_cid: "bafkreigleif02",
+              },
+              {
+                eid: "renkei:unm:03",
+                class: ":renkei-er/ResolvedEntityLink",
+                domain: "renkei-er",
+                name: "Unmeasured Link Candidate",
+                country_iso2: "JP",
+                rel_path: "renkei-er/isic:2591",
+                source_cid: "",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            rows: [
+              {
+                eid: "sanction:ofac:09",
+                class: ":sekai-hojin/SekaiSeisaiShitei",
+                domain: "wave10",
+                name: "Sanctions Review Sample Entity",
+                country_iso2: "XX",
+                external_id: "lei:000000TEST0000000009",
+                rel_path: "sanctions/ofac/sdn",
+                source_cid: "bafkreisanct09",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ errorCode: "NOT_FOUND", message: "offline" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+
+    const adapter = createYataverseSqlAdapter({ fetchImpl: fetchMock });
+    renderTsukuru(adapter);
+
+    await waitFor(() => {
+      expect(screen.getByText(/叢雲 MK-1/)).toBeInTheDocument();
+    });
+
+    const demoSection = screen.getByRole("region", { name: "デモシードサプライヤー一覧" });
+    expect(within(demoSection).getAllByText("demo-seed", { selector: ".tsukuru-badge" })).toHaveLength(4);
+    expect(fetchMock).toHaveBeenCalledTimes(0);
+
+    const sqlSection = screen.getByRole("region", {
+      name: "Yataverse Ontology SQL 候補照会",
+    });
+    fireEvent.change(within(sqlSection).getByLabelText("国コード (ISO-2)"), {
+      target: { value: "JP" },
+    });
+    fireEvent.click(
+      within(sqlSection).getByRole("button", {
+        name: "グローバル製造候補を照会 (Yataverse SQL)",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(within(sqlSection).getByText("Kansai Precision Candidate")).toBeInTheDocument();
+    });
+    expect(within(sqlSection).getByText("candidate-unverified")).toBeInTheDocument();
+    expect(within(sqlSection).getByText("observed-public-registry")).toBeInTheDocument();
+    expect(within(sqlSection).getByText("unmeasured")).toBeInTheDocument();
+    expect(
+      within(sqlSection).queryByText("demo-seed", { selector: ".tsukuru-badge" }),
+    ).not.toBeInTheDocument();
+    expect(within(sqlSection).queryByText(/黒鉄精密工業/)).not.toBeInTheDocument();
+
+    fireEvent.change(within(sqlSection).getByLabelText("企業名 / 検索語 / LEI"), {
+      target: { value: "Sanctions Review Sample" },
+    });
+    fireEvent.click(
+      within(sqlSection).getByRole("button", {
+        name: "制裁事前シグナル照会 (pre-screening)",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(within(sqlSection).getByText("Sanctions Review Sample Entity")).toBeInTheDocument();
+    });
+    expect(within(sqlSection).getByText("sanctions-review-hit")).toBeInTheDocument();
+    expect(within(sqlSection).getByRole("status")).toHaveTextContent(
+      /pre-screening signal, not legal advice/,
+    );
+
+    fireEvent.click(
+      within(sqlSection).getByRole("button", {
+        name: "グローバル製造候補を照会 (Yataverse SQL)",
+      }),
+    );
+    await waitFor(() => {
+      expect(within(sqlSection).getByRole("alert")).toHaveTextContent(/YATAVERSE_HTTP_ERROR/);
+    });
+    expect(within(sqlSection).queryByText(/黒鉄精密工業/)).not.toBeInTheDocument();
   });
 });
