@@ -83,6 +83,9 @@ interface TsukuruViewState {
   audits: Row[];
 }
 
+/** The quote deadline a new request proposes, counted from today. */
+const QUOTE_DEADLINE_DAYS = 30;
+
 function statusBadgeClass(status: string): string {
   const s = status.toLowerCase();
   if (
@@ -1121,7 +1124,7 @@ export function TsukuruApp({ bundle, yataverseSqlAdapter }: TsukuruAppProps) {
                     currency: "USD",
                     incoterm: "FOB",
                     deliveryCountry: "JP",
-                    quoteDeadline: "2026-12-30T00:00:00.000Z",
+                    quoteDeadline: new Date(Date.now() + QUOTE_DEADLINE_DAYS * 86_400_000).toISOString(),
                     fulfillmentMode: newRfqMode,
                     targetUnitPriceMicros: 20000000,
                     certificationsRequiredCsv: "ISO-9001,RoHS",

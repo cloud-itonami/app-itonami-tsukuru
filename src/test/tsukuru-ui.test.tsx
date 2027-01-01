@@ -153,6 +153,20 @@ describe("Tsukuru B2B Procurement Draft & Comparison UI + OSDK Action Confirmati
     expect(bundle.engine.getSnapshot().TsukuruAuditRecord.length).toBe(initialAuditCount + 1);
   });
 
+  it("proposes a quote deadline 30 days after today for a new request", async () => {
+    vi.setSystemTime(Date.parse("2027-03-01T09:00:00.000Z"));
+    const bundle = renderTsukuru();
+    fireEvent.click(screen.getByRole("tab", { name: "RFQ・見積比較" }));
+    fireEvent.click(await screen.findByRole("button", { name: "RFQ 下書きを作成 (OSDK)" }));
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("button", { name: "実行を確定" }));
+    await waitFor(() => {
+      expect(bundle.engine.getSnapshot().TsukuruRfqInquiry).toContainEqual(
+        expect.objectContaining({ state: "draft", quoteDeadline: "2027-03-31T09:00:00.000Z" }),
+      );
+    });
+  });
+
   it("surfaces accessible role=alert errors when invalid Kagitaba ref or missing artifacts fail VALIDATE_ONLY", async () => {
     renderTsukuru();
 
