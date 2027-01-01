@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ItonamiOsdkRoot } from "../components/ItonamiOsdkRoot";
 import { TsukuruActionConfirmDialog } from "../components/TsukuruActionConfirmDialog";
@@ -23,6 +23,10 @@ function renderTsukuru(yataverseSqlAdapter?: YataverseSqlAdapter) {
 }
 
 describe("Tsukuru B2B Procurement Draft & Comparison UI + OSDK Action Confirmation Workflows", () => {
+  // The demo requests have fixed deadlines, so the clock stands before them.
+  beforeEach(() => void vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-03T05:00:00.000Z") }));
+  afterEach(() => void vi.useRealTimers());
+
   it("renders catalog & unverified demo suppliers, legal disclosures, theme toggle, and switches across all 6 tabs", async () => {
     renderTsukuru();
 

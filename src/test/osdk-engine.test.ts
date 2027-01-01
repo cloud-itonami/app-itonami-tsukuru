@@ -1040,7 +1040,7 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
     ).rejects.toThrow(/ROUTE_UNAVAILABLE_FAIL_CLOSED/);
   });
 
-  it("9. preserves canonical ISIC 4610 profile provenance and AWAI-3315 Hermes retirement notice", () => {
+  it("9. preserves canonical ISIC 4610 profile provenance and the records of the retired agent profiles", () => {
     const root = join(process.cwd());
     const profileJson = JSON.parse(
       readFileSync(join(root, "profiles", "business-bot-profile.json"), "utf8"),
@@ -1055,8 +1055,9 @@ describe("Tsukuru Palantir OSDK domain & security boundaries", () => {
     expect(profileJson.profile.business_blueprint.governor).toBe("commission-broker-governor");
     expect(profileJson.profile.provisioning.state).toBe("blueprint-only");
 
-    const hermesNotice = readFileSync(join(root, "hermes", "README.md"), "utf8");
-    expect(hermesNotice).toContain("Retired 2026-11-18 (AWAI-3246)");
+    // The profile tree moved into these records (KOTOBA-262).
+    const records = readFileSync(join(root, "ontology", "agent-profile-records.json"), "utf8");
+    for (const id of ["tsukuru-design-review", "tsukuru-rfq", "tsukuru-sim"]) expect(records).toContain(id);
   });
 
   it("10. passes G2 hygiene scan with zero forbidden legacy design tokens across src and ontology", () => {
