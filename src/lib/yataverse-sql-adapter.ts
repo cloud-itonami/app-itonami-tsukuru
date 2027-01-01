@@ -16,6 +16,8 @@
  *   `r2Used: false`, `contactAuthority: false`, `proposalOnly: true`.
  */
 
+import { isPrivateOrLoopbackHost } from "./private-host";
+
 export const DEFAULT_YATAVERSE_SQL_URL = "https://yataverse.com";
 export const RESERVED_NON_INTERFERENCE_PORT = "8788" as const;
 export const YATAVERSE_SQL_ONTOLOGY_RID = "ri.ontology.yataverse.ontology.tsukuru";
@@ -293,12 +295,7 @@ const SECRET_TEXT_PATTERNS: ReadonlyArray<{ readonly id: string; readonly re: Re
   { id: "aws-access-key", re: /\bAKIA[0-9A-Z]{16}\b/ },
 ];
 
-const METADATA_HOSTNAMES = new Set([
-  "metadata.google.internal",
-  "metadata.goog",
-  "instance-data",
-  "metadata.azure.internal",
-]);
+const METADATA_HOSTNAMES = new Set(["metadata.goog", "instance-data"]);
 
 const DEFAULT_CANDIDATE_DOMAINS = [
   "tsukuru-candidates",
@@ -348,31 +345,6 @@ export function isLoopbackHostname(hostname: string): boolean {
     lower === "0.0.0.0" ||
     lower === "::"
   );
-}
-
-export function isPrivateOrMetadataHost(hostname: string): boolean {
-  const lower = normalizeHostname(hostname);
-  if (METADATA_HOSTNAMES.has(lower)) {
-    return true;
-  }
-  if (
-    /^10\./.test(lower) ||
-    /^169\.254\./.test(lower) ||
-    /^192\.168\./.test(lower) ||
-    /^172\.(1[6-9]|2\d|3[0-1])\./.test(lower) ||
-    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(lower) ||
-    /^0\./.test(lower)
-  ) {
-    return true;
-  }
-  if (
-    /^f[cd][0-9a-f]{0,2}:/i.test(lower) ||
-    /^fe[89ab][0-9a-f]:/i.test(lower) ||
-    /^::ffff:/i.test(lower)
-  ) {
-    return true;
-  }
-  return false;
 }
 
 export function assertSafeYataverseBaseUrl(
@@ -440,7 +412,7 @@ export function assertSafeYataverseBaseUrl(
     return cleaned;
   }
 
-  if (isPrivateOrMetadataHost(host)) {
+  if (METADATA_HOSTNAMES.has(host) || isPrivateOrLoopbackHost(host)) {
     throw new YataverseSqlAdapterError(
       "SSRF_PRIVATE_HOST_FORBIDDEN",
       `Private, link-local, or metadata host '${host}' blocked fail-closed.`,
@@ -968,6 +940,8 @@ export class YataverseSqlAdapter {
     try {
       response = await this.fetchImpl(fullUrl, {
         method: "POST",
+        // A redirect would lead past the check of the base URL.
+        redirect: "error",
         headers: {
           Accept: "application/json",
           "Content-Type": "application/json",
